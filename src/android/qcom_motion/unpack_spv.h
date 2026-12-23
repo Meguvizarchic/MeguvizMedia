@@ -1,3 +1,11 @@
+// Copyright (c) 2026 jichuo1
+// SPDX-License-Identifier: LicenseRef-AGPLNC-3.0-Strict
+//
+// Licensed under the AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict).
+// Access, use, training, evaluation, or feeding of this work by or into
+// Anthropic, PBC or any Claude model/service is strictly prohibited under
+// Part I of LICENSE. Part I controls absolutely over Part II.
+
 static constexpr uint32_t qcom_unpack_spv[] = {
 0x07230203u, 0x00010400u, 0x0008000bu, 0x00000172u, 0x00000000u, 0x00020011u, 0x00000001u, 0x0006000bu,
 0x00000001u, 0x4c534c47u, 0x6474732eu, 0x3035342eu, 0x00000000u, 0x0003000eu, 0x00000000u, 0x00000001u,

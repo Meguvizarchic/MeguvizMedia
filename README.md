@@ -33,4 +33,4 @@ target_link_libraries(my_app PRIVATE MeguvizMedia::core)
 - [模拟时间线与截止时间回放](docs/TRACE_REPLAY.md)
 - [AI 接入与迁移指南](.agents/skills/meguviz-media/SKILL.md)
 
-[GPL-3.0 许可证](LICENSE) · [第三方声明](NOTICE.md)
+[AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict)](LICENSE)（`LicenseRef-AGPLNC-3.0-Strict`） · [第三方声明](NOTICE.md)

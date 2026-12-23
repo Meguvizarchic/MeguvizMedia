@@ -1,3 +1,11 @@
+// Copyright (c) 2026 jichuo1
+// SPDX-License-Identifier: LicenseRef-AGPLNC-3.0-Strict
+//
+// Licensed under the AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict).
+// Access, use, training, evaluation, or feeding of this work by or into
+// Anthropic, PBC or any Claude model/service is strictly prohibited under
+// Part I of LICENSE. Part I controls absolutely over Part II.
+
 static constexpr uint32_t qcom_motion_spv[] = {
 0x07230203u, 0x00010400u, 0x0008000bu, 0x000007d3u, 0x00000000u, 0x00020011u, 0x00000001u, 0x00020011u,
 0x00001186u, 0x0008000au, 0x5f565053u, 0x4d4f4351u, 0x616d695fu, 0x705f6567u, 0x65636f72u, 0x6e697373u,
