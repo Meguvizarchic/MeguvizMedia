@@ -1,0 +1,83 @@
+name: Host contracts
+on:
+  workflow_dispatch:
+  pull_request:
+    paths-ignore: ['docs/**', 'README.md', 'STATUS.json']
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**', 'README.md', 'STATUS.json']
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: MeguvizMedia
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Meguvizarchic/MeguvizCompute
+          ref: main
+          path: MeguvizCompute
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Meguvizarchic/MeguvizRIFE
+          ref: main
+          path: MeguvizRIFE
+      - name: Verify Ninja and CMake 3.31+
+        run: |
+          command -v ninja >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y ninja-build)
+          cmake --version
+      - name: Build and install MeguvizCompute (standalone CPU)
+        run: |
+          cmake -S MeguvizCompute -B "$RUNNER_TEMP/compute-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DMGC_WITH_NCNN=OFF \
+            -DMGC_VULKAN=OFF \
+            -DMGC_BUILD_TESTS=OFF
+          cmake --build "$RUNNER_TEMP/compute-build" --parallel 4
+          cmake --install "$RUNNER_TEMP/compute-build" --prefix "$RUNNER_TEMP/compute-install"
+      - name: Configure, build, and test MeguvizMedia core
+        run: |
+          cmake -S MeguvizMedia -B "$RUNNER_TEMP/media-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/compute-install" \
+            -DMGM_BUILD_TESTS=ON \
+            -DMGM_WITH_RIFE=OFF
+          cmake --build "$RUNNER_TEMP/media-build" --parallel 4
+          ctest --test-dir "$RUNNER_TEMP/media-build" --output-on-failure
+      - name: Run Python integration & JNI completion host harness
+        run: |
+          python3 -m unittest discover -s MeguvizMedia/tests -p "test_mgv_integrate.py" -v
+          python3 MeguvizMedia/tests/test_android_completion_host.py --out "$RUNNER_TEMP/jni-completion"
+      - name: Run Android media-api JVM unit tests
+        run: |
+          set -euo pipefail
+          if [ -n "${JAVA_HOME_21_X64:-}" ] && [ -d "${JAVA_HOME_21_X64}" ]; then
+            export JAVA_HOME="${JAVA_HOME_21_X64}"
+          elif [ -n "${JAVA_HOME_17_X64:-}" ] && [ -d "${JAVA_HOME_17_X64}" ]; then
+            export JAVA_HOME="${JAVA_HOME_17_X64}"
+          fi
+          if [ -n "${JAVA_HOME:-}" ]; then
+            export PATH="$JAVA_HOME/bin:$PATH"
+          fi
+          java -version
+          export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKMANAGER" ]; then
+            set +o pipefail
+            yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null
+            set -o pipefail
+            if [ ! -d "$ANDROID_HOME/platforms/android-37.0" ] && [ ! -d "$ANDROID_HOME/platforms/android-37" ]; then
+              "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platforms;android-37.0" "build-tools;37.0.0"
+            fi
+          fi
+          cd MeguvizMedia/android
+          if [ -f gradle/wrapper/gradle-wrapper.jar ]; then
+            java -classpath gradle/wrapper/gradle-wrapper.jar org.gradle.wrapper.GradleWrapperMain :media-api:testDebugUnitTest --no-daemon
+          else
+            gradle :media-api:testDebugUnitTest --no-daemon
+          fi

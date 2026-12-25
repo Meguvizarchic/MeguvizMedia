@@ -10,17 +10,29 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
 ROOT=Path(__file__).resolve().parents[1]
 
+
+def _default_java():
+    if os.environ.get("JAVA_HOME"):
+        cand = Path(os.environ["JAVA_HOME"]) / "bin" / ("java.exe" if os.name == "nt" else "java")
+        if cand.is_file():
+            return cand
+    found = shutil.which("java")
+    return Path(found) if found else Path("java")
+
+
 def main():
     p=argparse.ArgumentParser();p.add_argument('--exe',type=Path,required=True);p.add_argument('--out-dir',type=Path,required=True)
-    p.add_argument('--legacy-repo',type=Path,default=Path(r'D:\Bilibili_Innocent_Lab'))
-    p.add_argument('--gradle-cache',type=Path,default=Path(r'D:\Gradle\caches\modules-2\files-2.1'))
-    p.add_argument('--java',type=Path,default=Path(r'C:\Program Files\Android\Android Studio\jbr\bin\java.exe'))
+    p.add_argument('--legacy-repo',type=Path,default=Path(os.environ.get('MEGUVIZ_LEGACY_REPO', str(ROOT.parent / 'Bilibili_Innocent_Lab'))))
+    p.add_argument('--gradle-cache',type=Path,default=Path(os.environ.get('GRADLE_USER_HOME', str(Path.home() / '.gradle'))) / 'caches/modules-2/files-2.1')
+    p.add_argument('--java',type=Path,default=_default_java())
     a=p.parse_args();out=a.out_dir.absolute();out.mkdir(parents=True,exist_ok=False)
     empty_repo=out/'empty-repo';empty_repo.mkdir();empty_cache=out/'empty-cache';empty_cache.mkdir()
     records=[];tool=ROOT/'tests/test_seek_speed_parity.py'
