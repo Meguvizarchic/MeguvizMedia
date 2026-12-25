@@ -18,7 +18,6 @@
 // Never exchange handles across concurrently loaded Media images.
 template<class Lease = meguviz::detail::CodeImageLease>
 class MgmCreationGuards final {
-    friend class MgmCreationOrphanGlue;
     enum class State : uint8_t { Empty, Acquiring, Ready, Releasing, Retry };
     struct Guard { Lease lease; };
 public:
@@ -29,13 +28,6 @@ private:
     std::array<Entry,8> entries_{};
     MgmCreationGuards()=default;
     ~MgmCreationGuards()=default;
-    // Only invoked during unpublished glue initialization rollback.
-    static bool discardUnpublished(MgmCreationGuards* instance) noexcept {
-        if(!instance)return true;
-        for(const auto& entry:instance->entries_)
-            if(entry.state!=State::Empty||entry.guard)return false;
-        delete instance;return true;
-    }
 public:
     static MgmCreationGuards* create() noexcept {
         try{return new(std::nothrow) MgmCreationGuards;}catch(...){return nullptr;}

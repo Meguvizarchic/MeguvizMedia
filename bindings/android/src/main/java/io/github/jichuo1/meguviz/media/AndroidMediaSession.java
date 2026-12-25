@@ -554,9 +554,6 @@ public final class AndroidMediaSession implements AutoCloseable {
             throw new IllegalArgumentException("Missing or stale frame");
         return frame.id;
     }
-    private void event(int kind, long sourceId, long frameId) {
-        if (host != null) host.onMediaEvent(kind, epoch, sourceId, frameId, System.nanoTime());
-    }
     @Override public void close() {
         if (Thread.currentThread() != owner) throw new IllegalStateException("Use the creating GL worker");
         if (handle == 0) throw new IllegalStateException("Session is closed");

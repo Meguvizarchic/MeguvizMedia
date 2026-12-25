@@ -498,7 +498,7 @@ struct QcomMotion {
         const auto storage = ahbInput ? VK_BUFFER_USAGE_STORAGE_BUFFER_BIT : 0;
         makeBuffer(staging, stagingSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | storage, !ahbInput);
         if (ahbInput) {
-            ahb = std::make_unique<AhbInput>(device, family);
+            ahb = std::make_unique<AhbInput>(device, family, properties.memoryTypeCount);
             ahb->create();
         }
         makeBuffer(coarse0, 4 * coarseCellCount * sizeof(Match), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false);

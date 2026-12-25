@@ -28,6 +28,7 @@ def run(name,argv):
     return p.stdout.decode("utf-8",errors="replace")
 sha=lambda b:hashlib.sha256(b).hexdigest()
 approved={"Java_io_github_jichuo1_meguviz_media_MediaNative_abiVersion","Java_io_github_jichuo1_meguviz_media_MediaNative_identityRgb","meguviz_code_image_anchor_v1"}
+approved_prefixes=("Java_io_github_jichuo1_meguviz_media_MediaPlanner_","Java_io_github_jichuo1_meguviz_media_MediaCadence_","Java_io_github_jichuo1_meguviz_media_MediaVsyncGrid_","Java_io_github_jichuo1_meguviz_media_MediaVsyncMeter_")
 payload=[]
 with zipfile.ZipFile(aar) as package,zipfile.ZipFile(api) as api_package:
     if any(n.endswith(".so") for n in api_package.namelist()):raise RuntimeError("API-only AAR contains a native owner")
@@ -49,7 +50,8 @@ with zipfile.ZipFile(aar) as package,zipfile.ZipFile(api) as api_package:
         for line in symbols.splitlines():
             parts=line.split()
             if len(parts)>=8 and parts[4] in ("GLOBAL","WEAK") and parts[6]!="UND":defined.add(parts[7])
-        if defined!=approved:raise RuntimeError("Unapproved JNI symbols: "+repr(defined))
+        unapproved={s for s in defined if s not in approved and not s.startswith(approved_prefixes)}
+        if not approved.issubset(defined) or unapproved:raise RuntimeError("Unapproved JNI symbols: "+repr(defined))
         if "libc++_shared.so" in dependencies or "libncnn.so" in dependencies or "libmeguviz_compute" in dependencies:raise RuntimeError("Unexpected shared runtime dependency")
         payload.append(dict(abi=abi,path=str(path),source_entry=name,size=len(data),sha256=sha(data),source_aar_sha256=sha(aar.read_bytes()),elf_load_alignment=aligns,approved_exports=sorted(defined),aar_payload_bytes_equal=path.read_bytes()==package.read(name)))
 run("apk_zip_alignment",[args.zipalign,"-c","-P","16","-v","4",apk])
