@@ -38,15 +38,15 @@ set(MGM_QCOM_MOTION_CORE
   "${MGM_QCOM_MOTION_DIR}/qcom_candidate_projection.cpp")
 
 add_library(meguviz_qcom_motion_core STATIC ${MGM_QCOM_MOTION_CORE})
-# Deliberately default visibility: the estimator exports both the JNI class
-# and the qcom_motion_* C ABI. Export control comes from the linker version
-# script below, which can only restrict -- it cannot promote a symbol the
-# compiler marked hidden.
+# Hidden by default; public C ABI functions are explicitly marked QCOM_MOTION_API
+# (default visibility) and JNI entries use JNIEXPORT, with the version script
+# below enforcing the exact export surface.
 set_target_properties(meguviz_qcom_motion_core PROPERTIES
   POSITION_INDEPENDENT_CODE ON)
 target_compile_features(meguviz_qcom_motion_core PUBLIC cxx_std_17)
 target_compile_definitions(meguviz_qcom_motion_core PUBLIC VK_USE_PLATFORM_ANDROID_KHR)
-target_compile_options(meguviz_qcom_motion_core PRIVATE -fexceptions -Wall -Wextra
+target_compile_options(meguviz_qcom_motion_core PRIVATE -fexceptions -fvisibility=hidden
+  -fvisibility-inlines-hidden -ffunction-sections -fdata-sections -Wall -Wextra
   -Wno-missing-field-initializers -fno-fast-math -ffp-contract=off)
 target_include_directories(meguviz_qcom_motion_core PUBLIC
   "$<BUILD_INTERFACE:${MGM_QCOM_MOTION_DIR}>")
@@ -84,7 +84,8 @@ set_target_properties(meguviz_qcom_motion PROPERTIES
   LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/jniLibs/${ANDROID_ABI}")
 target_compile_features(meguviz_qcom_motion PRIVATE cxx_std_17)
 target_compile_definitions(meguviz_qcom_motion PRIVATE VK_USE_PLATFORM_ANDROID_KHR)
-target_compile_options(meguviz_qcom_motion PRIVATE -fexceptions -Wall -Wextra
+target_compile_options(meguviz_qcom_motion PRIVATE -fexceptions -fvisibility=hidden
+  -fvisibility-inlines-hidden -ffunction-sections -fdata-sections -Wall -Wextra
   -Wno-missing-field-initializers -fno-fast-math -ffp-contract=off)
 target_include_directories(meguviz_qcom_motion PRIVATE "${MGM_QCOM_MOTION_DIR}")
 # Link order is load-bearing: DT_NEEDED follows the command line, and the
@@ -92,7 +93,15 @@ target_include_directories(meguviz_qcom_motion PRIVATE "${MGM_QCOM_MOTION_DIR}")
 target_link_libraries(meguviz_qcom_motion PRIVATE
   meguviz_qcom_motion_core EGL GLESv3 vulkan android ${CMAKE_DL_LIBS})
 # 16 KiB page alignment is mandatory for API 35+ devices.
-target_link_options(meguviz_qcom_motion PRIVATE "LINKER:-z,max-page-size=16384")
+target_link_options(meguviz_qcom_motion PRIVATE "LINKER:-z,max-page-size=16384" "LINKER:--gc-sections")
+option(MGM_ANDROID_PACKED_RELOCATIONS "Use Android APS2 dynamic relocations on API 23 and later" ON)
+set(qcom_android_api "${CMAKE_SYSTEM_VERSION}")
+if(DEFINED ANDROID_NATIVE_API_LEVEL)
+  set(qcom_android_api "${ANDROID_NATIVE_API_LEVEL}")
+endif()
+if(MGM_ANDROID_PACKED_RELOCATIONS AND qcom_android_api GREATER_EQUAL 23)
+  target_link_options(meguviz_qcom_motion PRIVATE "LINKER:--pack-dyn-relocs=android")
+endif()
 
 # Export only the fixed JNI class plus the C ABI used by the harness.
 set(MGM_QCOM_EXPORTS "{\n global:\n  qcom_motion_*;\n  qcom_prepare_candidates;\n  Java_io_github_jichuo1_meguviz_media_QcomMotionNative_*;\n local: *;\n};\n")

@@ -79,16 +79,24 @@ typedef struct QcomMotionTiming {
     uint64_t spin_budget_ns;
 } QcomMotionTiming;
 
+#ifndef QCOM_MOTION_API
+#if defined(__GNUC__) || defined(__clang__)
+#define QCOM_MOTION_API __attribute__((visibility("default")))
+#else
+#define QCOM_MOTION_API
+#endif
+#endif
+
 /* Create an independent Vulkan context. Metric: 0=SAD, 1=SSD. */
-QcomMotion *qcom_motion_create(int metric);
-void qcom_motion_destroy(QcomMotion *motion);
+QCOM_MOTION_API QcomMotion *qcom_motion_create(int metric);
+QCOM_MOTION_API void qcom_motion_destroy(QcomMotion *motion);
 
 /* Input is tightly packed R8, rows ordered bottom-up as read by GLES.
  * The result is a grid of four floats, forward dx/dy then backward dx/dy,
  * in input pixels.  Coordinates are sub-pixel after the fine-level parabolic
  * refinement.  Optional confidence is a separate grid of two floats.
  * A handle is used by one thread at a time. */
-int qcom_motion_estimate(QcomMotion *motion, const uint8_t *previous, const uint8_t *current,
+QCOM_MOTION_API int qcom_motion_estimate(QcomMotion *motion, const uint8_t *previous, const uint8_t *current,
                          float *vectors, float *confidence, QcomMotionTiming *timing);
 
 /* Legacy vectors/confidence plus [cell][direction][rank][4] native float32 records.
@@ -99,7 +107,7 @@ int qcom_motion_estimate(QcomMotion *motion, const uint8_t *previous, const uint
  * The caller provides GRID_WIDTH * GRID_HEIGHT * 2 * CANDIDATE_COUNT * 4 floats.
  * Mode LOCAL uses only the legacy fine window.  WIDE also tests a separated
  * mid-level centre's 3x3 neighbourhood and zero when not already in a window. */
-int qcom_motion_estimate_candidates(QcomMotion *motion, const uint8_t *previous, const uint8_t *current,
+QCOM_MOTION_API int qcom_motion_estimate_candidates(QcomMotion *motion, const uint8_t *previous, const uint8_t *current,
                                     float *vectors, float *confidence, float *candidates,
                                     QcomMotionTiming *timing, int candidate_mode);
 
@@ -108,7 +116,7 @@ int qcom_motion_estimate_candidates(QcomMotion *motion, const uint8_t *previous,
  * static classification (QCOM_MOTION_STATIC_BYTES bytes, may be null) and the
  * bidirectional consistency visibility (QCOM_MOTION_VISIBILITY_FLOATS floats,
  * may be null).  candidates may be null when only the new outputs are wanted. */
-int qcom_motion_estimate_extended(QcomMotion *motion, const uint8_t *previous, const uint8_t *current,
+QCOM_MOTION_API int qcom_motion_estimate_extended(QcomMotion *motion, const uint8_t *previous, const uint8_t *current,
                                   float *vectors, float *confidence, float *candidates,
                                   uint8_t *static_mask, float *visibility,
                                   QcomMotionTiming *timing, int candidate_mode);
@@ -119,14 +127,14 @@ int qcom_motion_estimate_extended(QcomMotion *motion, const uint8_t *previous, c
  * keeps.  Both outputs may be null.  Defined in ahb_motion_api.inc and only
  * present in the AHB-capable library. */
 struct QcomAhbFrame;
-int qcom_motion_estimate_ahb_extended(QcomMotion *motion, QcomAhbFrame left, QcomAhbFrame right,
+QCOM_MOTION_API int qcom_motion_estimate_ahb_extended(QcomMotion *motion, QcomAhbFrame left, QcomAhbFrame right,
                                       float *vectors, float *confidence, float *candidates,
                                       uint8_t *static_mask, float *visibility,
                                       QcomMotionTiming *timing, int candidate_mode);
 
 /* Enable or disable the fine-level parabolic sub-pixel refinement.  Enabled by
  * default; disabling it reproduces integer vectors for A/B measurement. */
-void qcom_motion_set_subpixel(QcomMotion *motion, int enabled);
+QCOM_MOTION_API void qcom_motion_set_subpixel(QcomMotion *motion, int enabled);
 
 /* Static-classification thresholds in thousandths of a normalized luma code
  * value.  A cell is static when its own 8x8 temporal cost and the worst of its
@@ -138,7 +146,7 @@ enum {
     QCOM_MOTION_STATIC_THRESHOLD_MILLI = 2,
     QCOM_MOTION_STATIC_NEIGHBOR_MILLI = 10
 };
-int qcom_motion_set_static_thresholds(QcomMotion *motion, int threshold_milli,
+QCOM_MOTION_API int qcom_motion_set_static_thresholds(QcomMotion *motion, int threshold_milli,
                                       int neighbor_milli);
 
 /* Opt-in cost reducer.  Mode 1 is the default and selects a second pipeline
@@ -178,7 +186,7 @@ int qcom_motion_set_static_thresholds(QcomMotion *motion, int threshold_milli,
  * adaptive.mode=0 (or qcom_motion_set_adaptive(..., 0, ...)) AND wait.strategy=0
  * (or qcom_motion_set_wait_strategy(..., QCOM_MOTION_WAIT_BLOCK)).  Setting only
  * the wait strategy disables the spin but leaves the reduction enabled. */
-int qcom_motion_set_adaptive(QcomMotion *motion, int mode, int confidence_gate_milli);
+QCOM_MOTION_API int qcom_motion_set_adaptive(QcomMotion *motion, int mode, int confidence_gate_milli);
 
 /* Opt-in consumption of the static classification.  When enabled, every cell the
  * fine stage classified static has both motion vectors forced to zero, so the warp
@@ -186,7 +194,7 @@ int qcom_motion_set_adaptive(QcomMotion *motion, int mode, int confidence_gate_m
  * zero-displacement blend instead of a spurious sub-pixel shift inside stationary
  * content.  Disabled by default, which reproduces the pre-existing vectors exactly
  * and keeps staticMask a pure observation. */
-void qcom_motion_set_static_gate(QcomMotion *motion, int enabled);
+QCOM_MOTION_API void qcom_motion_set_static_gate(QcomMotion *motion, int enabled);
 
 /* Wait strategy for the submit->retire fence.  The estimator is latency-bound and
  * the fence only ever covers one frame of its own work, so the retire interval is
@@ -225,8 +233,8 @@ enum {
     QCOM_MOTION_WAIT_POLL = 1,
     QCOM_MOTION_WAIT_SPIN_NS_DEFAULT = 4000000
 };
-int qcom_motion_set_wait_strategy(QcomMotion *motion, int strategy);
-int qcom_motion_set_wait_spin_ns(QcomMotion *motion, uint64_t spin_ns);
+QCOM_MOTION_API int qcom_motion_set_wait_strategy(QcomMotion *motion, int strategy);
+QCOM_MOTION_API int qcom_motion_set_wait_spin_ns(QcomMotion *motion, uint64_t spin_ns);
 
 #ifdef __cplusplus
 }

@@ -122,10 +122,12 @@ struct Engine {
     // Immutable for a loaded generation; configure before model load.
     bool shared_plan_requested=false;
 #endif
+    bool defer_rgb_plan=false;
     void clear_shared_policy() {
 #if defined(MGM_EXPERIMENTAL_SHARED_PLAN)
         shared_plan_requested=false;
 #endif
+        defer_rgb_plan=false;
     }
     uint32_t optimization_flags=0;
     std::shared_ptr<ShaderConfiguration> shaders;
@@ -160,10 +162,28 @@ struct Engine {
         if(shader_config){d.shaderpack=shader_config->pack;d.shader_bindings=shader_config->bindings.data();d.shader_binding_count=uint32_t(shader_config->bindings.size());}
         return d;
     }
-    MgcStatus reconfigure(uint32_t optimizations,const std::shared_ptr<ShaderConfiguration>& shader_config) {
+    MgcStatus validate_deferred_plan(const MgrPlanDesc& d) const {
+        constexpr uint32_t vulkan_reduced_opts=MGR_OPT_PRUNE_UNUSED_TAIL|MGR_OPT_DIRECT_REDUCED_INPUT|MGR_OPT_FUSE_ADD_LEAKY;
+        if(((d.optimization_flags&vulkan_reduced_opts)&&d.flow_scale==1)||
+           ((d.optimization_flags&MGR_OPT_DIRECT_REDUCED_INPUT)&&(d.execution_flags&MGR_EXECUTION_SEPARATE_WARP))||
+           ((d.execution_flags&MGR_EXECUTION_GPU_IO_DISABLED)&&((d.optimization_flags&MGR_OPT_DIRECT_REDUCED_INPUT)||d.shaderpack)))
+            return MGC_INVALID_ARGUMENT;
+        if(d.shaderpack){
+            uint64_t pd=0,pg=0,dd=0,dg=0;
+            auto st=mgc_shaderpack_domain_identity(d.shaderpack,&pd,&pg);if(st)return st;
+            st=mgc_domain_identity(domain,&dd,&dg);if(st)return st;
+            if(pd!=dd||pg!=dg)return MGC_INCOMPATIBLE_DOMAIN;
+        }
+        return MGC_SUCCESS;
+    }
+    MgcStatus reconfigure(uint32_t optimizations,const std::shared_ptr<ShaderConfiguration>& shader_config,bool force_build=false) {
         if(!model){optimization_flags=optimizations;shaders=shader_config;return MGC_SUCCESS;}
-        auto status=session?mgr_drain(session,UINT64_MAX):MGC_SUCCESS;if(status)return status;
         const auto d=describe_plan(MGC_FORMAT_RGB8,0,0,true,optimizations,shader_config);
+        if(defer_rgb_plan&&!plan&&!force_build){
+            const auto st=validate_deferred_plan(d);if(st)return st;
+            optimization_flags=optimizations;shaders=shader_config;plan_dirty=true;return MGC_SUCCESS;
+        }
+        auto status=session?mgr_drain(session,UINT64_MAX):MGC_SUCCESS;if(status)return status;
         MgrPlan* fresh_plan=nullptr;MgrSession* fresh_session=nullptr;
 #if defined(MGM_EXPERIMENTAL_SHARED_PLAN)
         status=shared_plan_requested?mgr_private_create_share_capable_plan(model,&d,&fresh_plan):mgr_plan_create(model,&d,&fresh_plan);
@@ -178,7 +198,7 @@ struct Engine {
         mgr_plan_release(plan);plan=fresh_plan;session=fresh_session;optimization_flags=optimizations;shaders=shader_config;
         input_cache.clear();last_kind=0;last_scale=0;last_worker_cpu=-1;gpu_measurement={};for(auto& stage:stages)stage=0;plan_dirty=false;return MGC_SUCCESS;
     }
-    MgcStatus prepare(){if(!model)return MGC_MODEL_MISMATCH;return reconfigure(optimization_flags,shaders);}
+    MgcStatus prepare(bool force_build=false){if(!model)return MGC_MODEL_MISMATCH;return reconfigure(optimization_flags,shaders,force_build);}
 };
 std::mutex registry_mutex;std::map<jlong,std::shared_ptr<Engine>> registry;uint64_t next_handle=0;
 std::shared_ptr<Engine> acquire(jlong id,bool include_closing=false){std::lock_guard<std::mutex> lock(registry_mutex);auto i=registry.find(id);return i==registry.end()||i->second->creating.load(std::memory_order_acquire)||(!include_closing&&(i->second->closing.load()||i->second->reservation_state.load()==4))?nullptr:i->second;}
@@ -375,15 +395,25 @@ extern "C" JNIEXPORT jint JNICALL JNI(frameSharedPlanProtocolVersionNative)(JNIE
 #endif
 }
 extern "C" JNIEXPORT jint JNICALL JNI(frameSetSharedPlanPolicyNative)(JNIEnv*,jclass,jlong id,jint policy){
-    if(policy!=0 && policy!=1)return INVALID;
+    if(policy!=0 && policy!=1 && policy!=2)return INVALID;
     auto e=acquire(id);if(!e)return NOT_LOADED;
     std::unique_lock<std::mutex> lock(e->mutex,std::try_to_lock);if(!lock||e->closing.load())return BUSY;
+    if(policy==2){
+        if(e->model||e->plan||e->session)return BUSY;
+        if(!e->backend||!e->gpu_io())return UNSUPPORTED;
+        e->clear_shared_policy();
+        e->defer_rgb_plan=true;
+        return OK;
+    }
 #if defined(MGM_EXPERIMENTAL_SHARED_PLAN)
     if(e->model||e->plan||e->session)return BUSY;
-    if(policy&&(!e->backend||!e->gpu_io()))return UNSUPPORTED;
-    e->shared_plan_requested=policy!=0;return OK;
+    if(policy==1&&(!e->backend||!e->gpu_io()))return UNSUPPORTED;
+    e->clear_shared_policy();
+    e->shared_plan_requested=policy==1;return OK;
 #else
-    return policy?UNSUPPORTED:OK;
+    if(policy==1)return UNSUPPORTED;
+    if(!e->model&&!e->plan&&!e->session)e->clear_shared_policy();
+    return OK;
 #endif
 }
 extern "C" JNIEXPORT jint JNICALL JNI(frameSetMeasurementFlags)(JNIEnv*,jclass,jlong id,jint flags){
@@ -514,7 +544,7 @@ extern "C" JNIEXPORT jobjectArray JNICALL JNI(frameSupportedModelsNative)(JNIEnv
     return result;
 }
 extern "C" JNIEXPORT jint JNICALL JNI(frameProcess)(JNIEnv *env,jclass,jlong id,jobject left,jobject right,jobject output,jint width,jint height,jint ls,jint rs,jint os,jfloat alpha,jlong left_id,jlong right_id,jint flow){auto e=acquire(id);if(!e)return NOT_LOADED;MGR_JNI_OBSERVE(const uint64_t observationTicket=e->begin_observation();)std::unique_lock<std::mutex> lock(e->mutex,std::try_to_lock);if(!lock||e->closing.load())return BUSY;MGR_JNI_OBSERVE(const uint64_t observationGeneration=e->admit_observation(observationTicket);)e->last_kind=0;e->last_scale=0;e->last_worker_cpu=-1;e->gpu_measurement={};MGR_JNI_OBSERVE(e->observation_host={};e->observation={};e->observation.header=MGC_HEADER_INIT(MgrJobObservation);e->observation_left=left_id;e->observation_right=right_id;)for(auto &stage:e->stages)stage=0;if(!e->model)return NOT_LOADED;void *l=nullptr,*r=nullptr,*o=nullptr;uint64_t ln=0,rn=0,on=0;if(!direct(env,left,&l,ln)||!direct(env,right,&r,rn)||!direct(env,output,&o,on,true)||!shape(width,height,ls,ln)||!shape(width,height,rs,rn)||!shape(width,height,os,on)||uint64_t(width)*height>e->max_pixels||!mgm_detail::valid_alpha_float(alpha)||flow<0)return INVALID;
-    try{if(e->plan_dirty){auto s=e->prepare();if(s)return code(s);}if(!e->session)return NOT_LOADED;std::shared_ptr<CachedInput> a,b;auto s=cached_input(*e,l,width,height,ls,left_id,a MGR_JNI_OBSERVE_ARG(e->observation_host[0]));if(s)return code(s);s=cached_input(*e,r,width,height,rs,right_id,b MGR_JNI_OBSERVE_ARG(e->observation_host[1]));if(s)return code(s);MgrRequest request{};request.header=MGC_HEADER_INIT(MgrRequest);request.request_id=++e->sequence;request.left=a->storage.lease;request.right=b->storage.lease;request.alpha=mgm_detail::alpha_from_float(alpha);request.flow_scale=flow;request.output.header=MGC_HEADER_INIT(MgrOutputSpec);request.output.width=width;request.output.height=height;request.output.format=MGC_FORMAT_RGB8;request.output.row_stride_bytes=uint64_t(width)*3;Completion c;MgcTicket *ticket=nullptr;mgc_lease_retain(a->storage.lease);mgc_lease_retain(b->storage.lease);s=mgr_submit(e->session,&request,complete,&c,nullptr,nullptr,&ticket);if(s!=MGC_ACCEPTED){mgc_lease_release(a->storage.lease);mgc_lease_release(b->storage.lease);return code(s);}s=mgr_drain(e->session,UINT64_MAX);mgc_ticket_release(ticket);if(s)return code(s);if(c.status)return code(c.status);MgrResultInfo result{};result.header=MGC_HEADER_INIT(MgrResultInfo);s=mgr_result_describe(c.result,&result);if(s||!result.algorithm_accepted||!result.output)return INVALID_OUTPUT;MGR_JNI_OBSERVE(const bool observationReady=mgr_result_observation(c.result,&e->observation)==MGC_SUCCESS;)void *data=nullptr;uint64_t capacity=0;s=mgc_lease_map(result.output,&data,&capacity);if(s)return code(s);MgcLeaseInfo info{};info.header=MGC_HEADER_INIT(MgcLeaseInfo);s=mgc_lease_info(result.output,&info);if(!s&&shape(width,height,int(info.row_stride_bytes),capacity)){for(int y=0;y<height;++y)std::memcpy(static_cast<uint8_t*>(o)+uint64_t(y)*os,static_cast<const uint8_t*>(data)+uint64_t(y)*info.row_stride_bytes,uint64_t(width)*3);}else s=MGC_INTERNAL_ERROR;mgc_lease_unmap(result.output);if(s)return INVALID_OUTPUT;e->last_worker_cpu=result.worker_cpu_observed?result.worker_cpu_ns:-1;e->last_kind=result.frame_kind==MGR_RESULT_INFERRED?1:(result.frame_kind==MGR_RESULT_ENDPOINT?2:0);e->last_scale=e->last_kind.load()==1?result.effective_flow_scale:0;e->capture_gpu_measurement(result);e->unreliable=result.unreliable_permille;e->patched=result.patched_tiles;e->histogram=result.histogram_permille;for(size_t i=0;i<3;++i)e->stages[i]=e->last_kind.load()==1?result.stage_ns[i]:0;MGR_JNI_OBSERVE(if(observationReady&&e->observation.request_id==request.request_id&&e->observation.frame_kind==result.frame_kind&&e->observation.request_id<=uint64_t(INT64_MAX)&&((result.frame_kind==MGR_RESULT_ENDPOINT&&e->observation.effective_flow_scale==0)||(result.frame_kind==MGR_RESULT_INFERRED&&e->observation.effective_flow_scale==result.effective_flow_scale)))e->publish_observation(observationGeneration);)return OK;}catch(...){return ALLOCATION_FAILED;}
+    try{if(e->plan_dirty||!e->session){auto s=e->prepare(true);if(s)return code(s);}if(!e->session)return NOT_LOADED;std::shared_ptr<CachedInput> a,b;auto s=cached_input(*e,l,width,height,ls,left_id,a MGR_JNI_OBSERVE_ARG(e->observation_host[0]));if(s)return code(s);s=cached_input(*e,r,width,height,rs,right_id,b MGR_JNI_OBSERVE_ARG(e->observation_host[1]));if(s)return code(s);MgrRequest request{};request.header=MGC_HEADER_INIT(MgrRequest);request.request_id=++e->sequence;request.left=a->storage.lease;request.right=b->storage.lease;request.alpha=mgm_detail::alpha_from_float(alpha);request.flow_scale=flow;request.output.header=MGC_HEADER_INIT(MgrOutputSpec);request.output.width=width;request.output.height=height;request.output.format=MGC_FORMAT_RGB8;request.output.row_stride_bytes=uint64_t(width)*3;Completion c;MgcTicket *ticket=nullptr;mgc_lease_retain(a->storage.lease);mgc_lease_retain(b->storage.lease);s=mgr_submit(e->session,&request,complete,&c,nullptr,nullptr,&ticket);if(s!=MGC_ACCEPTED){mgc_lease_release(a->storage.lease);mgc_lease_release(b->storage.lease);return code(s);}s=mgr_drain(e->session,UINT64_MAX);mgc_ticket_release(ticket);if(s)return code(s);if(c.status)return code(c.status);MgrResultInfo result{};result.header=MGC_HEADER_INIT(MgrResultInfo);s=mgr_result_describe(c.result,&result);if(s||!result.algorithm_accepted||!result.output)return INVALID_OUTPUT;MGR_JNI_OBSERVE(const bool observationReady=mgr_result_observation(c.result,&e->observation)==MGC_SUCCESS;)void *data=nullptr;uint64_t capacity=0;s=mgc_lease_map(result.output,&data,&capacity);if(s)return code(s);MgcLeaseInfo info{};info.header=MGC_HEADER_INIT(MgcLeaseInfo);s=mgc_lease_info(result.output,&info);if(!s&&shape(width,height,int(info.row_stride_bytes),capacity)){for(int y=0;y<height;++y)std::memcpy(static_cast<uint8_t*>(o)+uint64_t(y)*os,static_cast<const uint8_t*>(data)+uint64_t(y)*info.row_stride_bytes,uint64_t(width)*3);}else s=MGC_INTERNAL_ERROR;mgc_lease_unmap(result.output);if(s)return INVALID_OUTPUT;e->last_worker_cpu=result.worker_cpu_observed?result.worker_cpu_ns:-1;e->last_kind=result.frame_kind==MGR_RESULT_INFERRED?1:(result.frame_kind==MGR_RESULT_ENDPOINT?2:0);e->last_scale=e->last_kind.load()==1?result.effective_flow_scale:0;e->capture_gpu_measurement(result);e->unreliable=result.unreliable_permille;e->patched=result.patched_tiles;e->histogram=result.histogram_permille;for(size_t i=0;i<3;++i)e->stages[i]=e->last_kind.load()==1?result.stage_ns[i]:0;MGR_JNI_OBSERVE(if(observationReady&&e->observation.request_id==request.request_id&&e->observation.frame_kind==result.frame_kind&&e->observation.request_id<=uint64_t(INT64_MAX)&&((result.frame_kind==MGR_RESULT_ENDPOINT&&e->observation.effective_flow_scale==0)||(result.frame_kind==MGR_RESULT_INFERRED&&e->observation.effective_flow_scale==result.effective_flow_scale)))e->publish_observation(observationGeneration);)return OK;}catch(...){return ALLOCATION_FAILED;}
 }
 extern "C" JNIEXPORT jint JNICALL JNI(frameTryClose)(JNIEnv*,jclass,jlong id){
     try{return request_close(id);}catch(...){return BUSY;}
