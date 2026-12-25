@@ -23,7 +23,7 @@ enum {
 
 /* Input cell/direction/rank float4; output direction/rank/cell float4.
  * Input and output have the sizes above and must not overlap. */
-int qcom_prepare_candidates(const float *raw, float *atlas);
+QCOM_MOTION_API int qcom_prepare_candidates(const float *raw, float *atlas);
 
 #ifdef __cplusplus
 }

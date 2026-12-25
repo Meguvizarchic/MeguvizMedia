@@ -151,6 +151,7 @@ void readProperty(const char *name, int &target)
 #endif
 }
 
+#include "ahb_motion_api.h"
 #include "ahb_vk.inc"
 
 struct QcomMotion {

@@ -87,9 +87,15 @@ public final class MediaNative {
         catch (UnsatisfiedLinkError missing) { return 0; }
     }
     private static native int frameSharedPlanProtocolVersionNative();
-    /** 0 disables, 1 prefers a shared GPU plan. Call after configure and before model load. */
+    /** 0 eager independent RGB8 plan, 1 shared RGB8+AHB GPU plan, 2 defer RGB8 GPU plan/shader
+     * compilation for AHB-only hosts (model catalog/SHA-256 and plan flag compatibility are still
+     * checked immediately; RGB8 plan compiles on demand if frameProcess is later called).
+     * Call after configure and before model load. */
+    public static final int SHARED_PLAN_POLICY_INDEPENDENT = 0;
+    public static final int SHARED_PLAN_POLICY_SHARED = 1;
+    public static final int SHARED_PLAN_POLICY_DEFER_RGB = 2;
     public static int frameSetSharedPlanPolicy(long handle, int policy) {
-        if (policy != 0 && policy != 1) return 1;
+        if (policy != 0 && policy != 1 && policy != 2) return 1;
         try { return frameSetSharedPlanPolicyNative(handle, policy); }
         catch (UnsatisfiedLinkError missing) { return 2; }
     }
