@@ -8,6 +8,7 @@
 
 package io.github.jichuo1.meguviz.media;
 
+import android.annotation.SuppressLint;
 import android.os.Looper;
 import java.io.File;
 import java.io.IOException;
@@ -41,6 +42,7 @@ public final class MediaRuntime {
     }
 
     /** The host validates artifact size/hash/receipt before invoking this method. */
+    @SuppressLint("UnsafeDynamicallyLoadedCode")
     public static synchronized void loadValidatedAbsolutePath(String library) throws IOException {
         if (library == null || library.isEmpty() || library.indexOf('\0') >= 0) {
             throw new IOException("Expected an existing canonical native library path");

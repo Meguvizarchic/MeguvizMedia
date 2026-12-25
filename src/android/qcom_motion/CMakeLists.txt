@@ -111,4 +111,4 @@ target_link_options(meguviz_qcom_motion PRIVATE
 
 install(TARGETS meguviz_qcom_motion_core ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 install(TARGETS meguviz_qcom_motion LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
-install(FILES qcom_motion.h ahb_motion_api.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/meguviz/qcom_motion)
+install(FILES qcom_motion.h ahb_motion_api.h qcom_candidate_projection.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/meguviz/qcom_motion)

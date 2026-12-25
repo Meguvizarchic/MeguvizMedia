@@ -17,6 +17,13 @@ final class CompactLumaReadback implements AutoCloseable {
     private final int width, height, bytes, buffer;
     private long fence;
     private WindowBackend.CaptureTiming timing;
+    private boolean closed;
+
+    private static int pixelPackBufferBinding() {
+        int[] value = new int[1];
+        GLES30.glGetIntegerv(GLES30.GL_PIXEL_PACK_BUFFER_BINDING, value, 0);
+        return value[0];
+    }
 
     CompactLumaReadback(int width, int height) {
         this.width = width;
@@ -26,6 +33,7 @@ final class CompactLumaReadback implements AutoCloseable {
         GLES30.glGenBuffers(1, names, 0);
         buffer = names[0];
         if (buffer == 0) throw new IllegalStateException("compact pixel pack buffer allocation failed");
+        int previousPbo = pixelPackBufferBinding();
         try {
             GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, buffer);
             GLES30.glBufferData(GLES30.GL_PIXEL_PACK_BUFFER, bytes, null, GLES30.GL_STREAM_READ);
@@ -34,7 +42,7 @@ final class CompactLumaReadback implements AutoCloseable {
             GLES30.glDeleteBuffers(1, names, 0);
             throw failure;
         } finally {
-            GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0);
+            GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, previousPbo);
         }
     }
 
@@ -63,39 +71,44 @@ final class CompactLumaReadback implements AutoCloseable {
         int status = GLES30.glClientWaitSync(fence, 0, 0);
         if (status == GLES30.GL_TIMEOUT_EXPIRED) return;
         if (!signaled(status)) throw new IllegalStateException("compact fence poll status " + status);
-        timing.lumaFenceObservedNs = System.nanoTime();
-        if (target != null) {
-            long mapStart = System.nanoTime();
-            GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, buffer);
-            try {
-                Buffer mapped = GLES30.glMapBufferRange(GLES30.GL_PIXEL_PACK_BUFFER, 0, bytes, GLES30.GL_MAP_READ_BIT);
-                boolean intact;
+        try {
+            timing.lumaFenceObservedNs = System.nanoTime();
+            if (target != null) {
+                long mapStart = System.nanoTime();
+                int previousPbo = pixelPackBufferBinding();
+                GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, buffer);
                 try {
-                    if (!(mapped instanceof ByteBuffer) || mapped.capacity() < bytes || target.capacity() < bytes) {
-                        throw new IllegalStateException("invalid mapped compact readback");
+                    Buffer mapped = GLES30.glMapBufferRange(GLES30.GL_PIXEL_PACK_BUFFER, 0, bytes, GLES30.GL_MAP_READ_BIT);
+                    boolean intact;
+                    try {
+                        if (!(mapped instanceof ByteBuffer) || mapped.capacity() < bytes || target.capacity() < bytes) {
+                            throw new IllegalStateException("invalid mapped compact readback");
+                        }
+                        ByteBuffer data = (ByteBuffer) mapped;
+                        data.position(0);
+                        data.limit(bytes);
+                        target.clear();
+                        target.put(data);
+                        target.position(0);
+                    } finally {
+                        intact = mapped != null && GLES30.glUnmapBuffer(GLES30.GL_PIXEL_PACK_BUFFER);
                     }
-                    ByteBuffer data = (ByteBuffer) mapped;
-                    data.position(0);
-                    data.limit(bytes);
-                    target.clear();
-                    target.put(data);
-                    target.position(0);
+                    if (!intact) throw new IllegalStateException("compact readback contents invalidated");
                 } finally {
-                    intact = mapped != null && GLES30.glUnmapBuffer(GLES30.GL_PIXEL_PACK_BUFFER);
+                    GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, previousPbo);
                 }
-                if (!intact) throw new IllegalStateException("compact readback contents invalidated");
-            } finally {
-                GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0);
+                timing.lumaReadyNs = System.nanoTime();
+                timing.lumaMapCopyNs = timing.lumaReadyNs - mapStart;
             }
-            timing.lumaReadyNs = System.nanoTime();
-            timing.lumaMapCopyNs = timing.lumaReadyNs - mapStart;
+        } finally {
+            GLES30.glDeleteSync(fence);
+            fence = 0L;
+            timing = null;
         }
-        GLES30.glDeleteSync(fence);
-        fence = 0L;
-        timing = null;
     }
 
     @Override public void close() {
+        if (closed) return;
         if (pending()) {
             int status = GLES30.glClientWaitSync(fence, GLES30.GL_SYNC_FLUSH_COMMANDS_BIT, 3_000_000_000L);
             if (!signaled(status)) throw new IllegalStateException("pending compact readback retirement status " + status);
@@ -104,6 +117,7 @@ final class CompactLumaReadback implements AutoCloseable {
             timing = null;
         }
         GLES30.glDeleteBuffers(1, new int[]{buffer}, 0);
+        closed = true;
     }
 
     static void readSync(int width, int height, ByteBuffer target, WindowBackend.CaptureTiming timing) {

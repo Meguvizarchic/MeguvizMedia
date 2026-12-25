@@ -8,17 +8,20 @@
 
 #include "qcom_motion.h"
 #include "ahb_motion_api.h"
+#include "qcom_jni_handles.hpp"
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
 #include <GLES2/gl2ext.h>
 #include <algorithm>
-#include <atomic>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <jni.h>
+#include <limits>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <poll.h>
 #include <stdexcept>
 #include <string>
@@ -28,6 +31,11 @@ namespace {
 constexpr unsigned width = QCOM_MOTION_WIDTH / 4;
 constexpr unsigned height = QCOM_MOTION_HEIGHT;
 constexpr jlong cells = QCOM_MOTION_GRID_WIDTH * QCOM_MOTION_GRID_HEIGHT;
+
+void drainGlErrors()
+{
+    for (int i = 0; i < 16 && glGetError() != GL_NO_ERROR; ++i) {}
+}
 
 bool extension(const char *set, const char *key)
 {
@@ -103,6 +111,7 @@ struct GlSlot {
         const EGLint attributes[]{EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
         if (!native || (image = createImage(display, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, native, attributes)) == EGL_NO_IMAGE_KHR)
             throw std::runtime_error("EGL attachment image import");
+        drainGlErrors();
         GLint prevTexture = 0, drawFbo = 0, readFbo = 0;
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTexture);
         glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &drawFbo);
@@ -136,45 +145,39 @@ struct GlSlot {
     }
 };
 
-jmethodID bufferIsReadOnlyMethod(JNIEnv *env)
+constexpr size_t maxSlotEntries = 256;
+std::mutex slotMutex;
+std::map<jlong, std::shared_ptr<GlSlot>> slotRegistry;
+uint64_t slotSequence = 0;
+
+jlong registerSlot(std::shared_ptr<GlSlot> slot)
 {
-    static std::atomic<jmethodID> cached{nullptr};
-    jmethodID method = cached.load(std::memory_order_acquire);
-    if (method) return method;
-    jclass cls = env->FindClass("java/nio/Buffer");
-    if (!cls || env->ExceptionCheck()) {
-        if (env->ExceptionCheck()) env->ExceptionClear();
-        if (cls) env->DeleteLocalRef(cls);
-        return nullptr;
+    if (!slot) return 0;
+    try {
+        std::lock_guard<std::mutex> lock(slotMutex);
+        if (slotRegistry.size() >= maxSlotEntries ||
+            slotSequence >= uint64_t(std::numeric_limits<int64_t>::max())) {
+            return 0;
+        }
+        const jlong id = static_cast<jlong>(++slotSequence);
+        slotRegistry.emplace(id, std::move(slot));
+        return id;
+    } catch (...) {
+        return 0;
     }
-    method = env->GetMethodID(cls, "isReadOnly", "()Z");
-    env->DeleteLocalRef(cls);
-    if (!method || env->ExceptionCheck()) {
-        if (env->ExceptionCheck()) env->ExceptionClear();
-        return nullptr;
-    }
-    cached.store(method, std::memory_order_release);
-    return method;
 }
 
-void *directWritable(JNIEnv *env, jobject buffer, jlong bytes)
+std::shared_ptr<GlSlot> acquireSlot(jlong handle)
 {
-    if (!buffer || env->GetDirectBufferCapacity(buffer) < bytes) return nullptr;
-    void *out = env->GetDirectBufferAddress(buffer);
-    if (!out) return nullptr;
-    jmethodID method = bufferIsReadOnlyMethod(env);
-    bool readOnly = !method || env->CallBooleanMethod(buffer, method);
-    if (env->ExceptionCheck() || readOnly) {
-        if (env->ExceptionCheck()) env->ExceptionClear();
-        return nullptr;
-    }
-    return out;
+    if (handle <= 0) return nullptr;
+    std::lock_guard<std::mutex> lock(slotMutex);
+    auto it = slotRegistry.find(handle);
+    return it == slotRegistry.end() ? nullptr : it->second;
 }
 
 float *direct(JNIEnv *env, jobject buffer, jlong bytes)
 {
-    void *out = directWritable(env, buffer, bytes);
-    return out && reinterpret_cast<uintptr_t>(out) % alignof(float) == 0 ? static_cast<float *>(out) : nullptr;
+    return qcom_jni::directFloats(env, buffer, bytes, true);
 }
 
 /* One byte per cell: the static classification has no alignment requirement, but
@@ -182,50 +185,62 @@ float *direct(JNIEnv *env, jobject buffer, jlong bytes)
  * the float outputs. */
 uint8_t *directBytes(JNIEnv *env, jobject buffer, jlong bytes)
 {
-    return static_cast<uint8_t *>(directWritable(env, buffer, bytes));
+    return qcom_jni::directBytes(env, buffer, bytes, true);
 }
-
-QcomMotion *motion(jlong pointer) { return reinterpret_cast<QcomMotion *>(pointer); }
 }
 
 #define QCOMJNI(name) Java_io_github_jichuo1_meguviz_media_QcomMotionNative_##name
 
 extern "C" JNIEXPORT jlong JNICALL QCOMJNI(createAhb)(JNIEnv *, jclass)
 {
-    return reinterpret_cast<jlong>(qcom_motion_create_ahb(0));
+    return qcom_jni::registerMotion(qcom_motion_create_ahb(0));
 }
 
 extern "C" JNIEXPORT jlong JNICALL QCOMJNI(createLumaSlot)(JNIEnv *, jclass, jlong estimator, jint index)
 {
+    if (index < 0) return 0;
+    auto motion = qcom_jni::acquireMotion(estimator);
+    if (!motion) return 0;
     try {
-        auto slot = std::make_unique<GlSlot>();
-        slot->create(motion(estimator), static_cast<unsigned>(index));
-        return reinterpret_cast<jlong>(slot.release());
+        auto slot = std::make_shared<GlSlot>();
+        slot->create(motion.get(), static_cast<unsigned>(index));
+        return registerSlot(std::move(slot));
     } catch (const std::exception &error) {
         std::fprintf(stderr, "QCOM AHB GLES slot: %s\n", error.what());
+        return 0;
+    } catch (...) {
         return 0;
     }
 }
 
 extern "C" JNIEXPORT jint JNICALL QCOMJNI(lumaTexture)(JNIEnv *, jclass, jlong pointer)
 {
-    const auto *slot = reinterpret_cast<GlSlot *>(pointer);
+    auto slot = acquireSlot(pointer);
     return slot && slot->isOwner() ? static_cast<jint>(slot->texture) : 0;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL QCOMJNI(destroyLumaSlot)(JNIEnv *, jclass, jlong pointer)
 {
-    auto *slot = reinterpret_cast<GlSlot *>(pointer);
-    if (!slot || !slot->isOwner()) return JNI_FALSE;
-    delete slot;
+    if (pointer <= 0) return JNI_FALSE;
+    std::shared_ptr<GlSlot> removed;
+    {
+        std::lock_guard<std::mutex> lock(slotMutex);
+        auto it = slotRegistry.find(pointer);
+        if (it == slotRegistry.end() || !it->second->isOwner() || it->second.use_count() != 1)
+            return JNI_FALSE;
+        removed = std::move(it->second);
+        slotRegistry.erase(it);
+    }
+    removed.reset();
     return JNI_TRUE;
 }
 
 extern "C" JNIEXPORT jint JNICALL QCOMJNI(publishLumaFence)(JNIEnv *, jclass, jlong pointer)
 {
-    const auto *slot = reinterpret_cast<GlSlot *>(pointer);
+    auto slot = acquireSlot(pointer);
     if (!slot || !slot->isOwner()) return -1;
     try {
+        drainGlErrors();
         const auto &methods = slot->methods;
         EGLSyncKHR fence = methods.fence(slot->display, EGL_SYNC_NATIVE_FENCE_ANDROID, nullptr);
         if (fence == EGL_NO_SYNC_KHR) return -1;
@@ -237,7 +252,7 @@ extern "C" JNIEXPORT jint JNICALL QCOMJNI(publishLumaFence)(JNIEnv *, jclass, jl
             return -1;
         }
         return fd;
-    } catch (const std::exception &) { return -1; }
+    } catch (...) { return -1; }
 }
 
 extern "C" JNIEXPORT jint JNICALL QCOMJNI(lumaFenceStatus)(JNIEnv *, jclass, jint fd)
@@ -256,21 +271,23 @@ extern "C" JNIEXPORT void JNICALL QCOMJNI(closeLumaFence)(JNIEnv *, jclass, jint
 
 extern "C" JNIEXPORT jboolean JNICALL QCOMJNI(drainLumaEgl)(JNIEnv *, jclass, jlong pointer)
 {
-    const auto *slot = reinterpret_cast<GlSlot *>(pointer);
+    auto slot = acquireSlot(pointer);
     if (!slot || !slot->isOwner()) return JNI_FALSE;
     try {
+        drainGlErrors();
         const auto &methods = slot->methods;
         EGLSyncKHR fence = methods.fence(slot->display, EGL_SYNC_FENCE_KHR, nullptr);
         if (fence == EGL_NO_SYNC_KHR) return JNI_FALSE;
         const auto wait = methods.clientWait(slot->display, fence, EGL_SYNC_FLUSH_COMMANDS_BIT_KHR, 2000000000ULL);
         const bool destroyed = methods.destroyFence(slot->display, fence) == EGL_TRUE;
         return wait == EGL_CONDITION_SATISFIED_KHR && destroyed && glGetError() == GL_NO_ERROR;
-    } catch (const std::exception &) { return JNI_FALSE; }
+    } catch (...) { return JNI_FALSE; }
 }
 
 extern "C" JNIEXPORT jboolean JNICALL QCOMJNI(ahbRetired)(JNIEnv *, jclass, jlong pointer)
 {
-    return qcom_motion_ahb_retired(motion(pointer)) == 1;
+    auto motion = qcom_jni::acquireMotion(pointer);
+    return motion && qcom_motion_ahb_retired(motion.get()) == 1;
 }
 
 /* Composite-driver wait policy for the submit->retire fence.  Both settings only
@@ -280,20 +297,24 @@ extern "C" JNIEXPORT jboolean JNICALL QCOMJNI(ahbRetired)(JNIEnv *, jclass, jlon
 extern "C" JNIEXPORT jint JNICALL QCOMJNI(setWaitStrategy)(JNIEnv *, jclass, jlong pointer,
                                                            jint strategy)
 {
-    return qcom_motion_set_wait_strategy(motion(pointer), strategy);
+    auto motion = qcom_jni::acquireMotion(pointer);
+    return motion ? qcom_motion_set_wait_strategy(motion.get(), strategy) : -1;
 }
 
 extern "C" JNIEXPORT jint JNICALL QCOMJNI(setWaitSpinNs)(JNIEnv *, jclass, jlong pointer,
                                                         jlong spinNs)
 {
-    if (spinNs < 0) return -1;
-    return qcom_motion_set_wait_spin_ns(motion(pointer), static_cast<uint64_t>(spinNs));
+    auto motion = qcom_jni::acquireMotion(pointer);
+    if (!motion || spinNs < 0) return -1;
+    return qcom_motion_set_wait_spin_ns(motion.get(), static_cast<uint64_t>(spinNs));
 }
 
 extern "C" JNIEXPORT jint JNICALL QCOMJNI(estimateAhbCandidates)(JNIEnv *env, jclass, jlong pointer,
     jint leftSlot, jint leftFd, jint rightSlot, jint rightFd, jobject vectors, jobject candidates)
 {
-    return qcom_motion_estimate_ahb(motion(pointer), {static_cast<unsigned>(leftSlot), leftFd},
+    auto motion = qcom_jni::acquireMotion(pointer);
+    if (!motion || leftSlot < 0 || rightSlot < 0) return -1;
+    return qcom_motion_estimate_ahb(motion.get(), {static_cast<unsigned>(leftSlot), leftFd},
         {static_cast<unsigned>(rightSlot), rightFd}, direct(env, vectors, cells * 4 * sizeof(float)), nullptr,
         direct(env, candidates, cells * 2 * QCOM_MOTION_CANDIDATE_COUNT * 4 * sizeof(float)),
         nullptr, QCOM_MOTION_CANDIDATE_WIDE);
@@ -314,6 +335,8 @@ extern "C" JNIEXPORT jint JNICALL QCOMJNI(estimateAhbExtended)(JNIEnv *env, jcla
     jint leftSlot, jint leftFd, jint rightSlot, jint rightFd, jobject vectors, jobject confidence,
     jobject candidates, jobject staticMask, jobject visibility)
 {
+    auto motion = qcom_jni::acquireMotion(pointer);
+    if (!motion || leftSlot < 0 || rightSlot < 0) return -1;
     constexpr jlong candidateBytes = cells * 2 * QCOM_MOTION_CANDIDATE_COUNT * 4 * sizeof(float);
     auto *vectorOutput = direct(env, vectors, cells * 4 * sizeof(float));
     auto *confidenceOutput = confidence ? direct(env, confidence, cells * 2 * sizeof(float)) : nullptr;
@@ -324,7 +347,7 @@ extern "C" JNIEXPORT jint JNICALL QCOMJNI(estimateAhbExtended)(JNIEnv *env, jcla
     if (!vectorOutput || (confidence && !confidenceOutput) || (candidates && !candidateOutput) ||
         (staticMask && !maskOutput) || (visibility && !visibilityOutput))
         return -1;
-    return qcom_motion_estimate_ahb_extended(motion(pointer), {static_cast<unsigned>(leftSlot), leftFd},
+    return qcom_motion_estimate_ahb_extended(motion.get(), {static_cast<unsigned>(leftSlot), leftFd},
         {static_cast<unsigned>(rightSlot), rightFd}, vectorOutput, confidenceOutput, candidateOutput,
         maskOutput, visibilityOutput, nullptr, QCOM_MOTION_CANDIDATE_WIDE);
 }

@@ -48,19 +48,49 @@ namespace {
 constexpr uint64_t max_frame_pixels=4096ULL*2160;
 enum Code {OK=0,INVALID=1,UNSUPPORTED=2,GPU_UNAVAILABLE=3,MODEL_TOO_LARGE=4,INVALID_MODEL=5,MODEL_LOAD_FAILED=6,NOT_LOADED=7,BUSY=8,ALLOCATION_FAILED=9,INFERENCE_FAILED=10,INVALID_OUTPUT=11};
 int code(MgcStatus s){switch(s){case MGC_SUCCESS:return OK;case MGC_INVALID_ARGUMENT:case MGC_UNSUPPORTED_ABI:return INVALID;case MGC_UNSUPPORTED_CAPABILITY:return UNSUPPORTED;case MGC_DEVICE_LOST:return GPU_UNAVAILABLE;case MGC_MODEL_MISMATCH:case MGC_ARTIFACT_MISMATCH:return INVALID_MODEL;case MGC_BUSY:case MGC_BACKPRESSURE:return BUSY;case MGC_OUT_OF_MEMORY:return ALLOCATION_FAILED;default:return INFERENCE_FAILED;}}
-jmethodID buffer_is_read_only_method(JNIEnv *env){
-    static std::atomic<jmethodID> cached{nullptr};
-    jmethodID method=cached.load(std::memory_order_acquire);
-    if(method)return method;
+struct BufferMethods {
+    jmethodID position=nullptr,limit=nullptr,is_read_only=nullptr;
+};
+bool resolve_buffer_methods(JNIEnv *env,BufferMethods &out){
+    static std::mutex mu;
+    static std::atomic<bool> ready{false};
+    static BufferMethods cached{};
+    if(ready.load(std::memory_order_acquire)){out=cached;return true;}
+    std::lock_guard<std::mutex> lock(mu);
+    if(ready.load(std::memory_order_relaxed)){out=cached;return true;}
     jclass cls=env->FindClass("java/nio/Buffer");
-    if(!cls||env->ExceptionCheck()){if(env->ExceptionCheck())env->ExceptionClear();if(cls)env->DeleteLocalRef(cls);return nullptr;}
-    method=env->GetMethodID(cls,"isReadOnly","()Z");
+    if(!cls||env->ExceptionCheck()){if(env->ExceptionCheck())env->ExceptionClear();if(cls)env->DeleteLocalRef(cls);return false;}
+    BufferMethods loaded{};
+    loaded.position=env->GetMethodID(cls,"position","()I");
+    if(!env->ExceptionCheck())loaded.limit=env->GetMethodID(cls,"limit","()I");
+    if(!env->ExceptionCheck())loaded.is_read_only=env->GetMethodID(cls,"isReadOnly","()Z");
     env->DeleteLocalRef(cls);
-    if(!method||env->ExceptionCheck()){if(env->ExceptionCheck())env->ExceptionClear();return nullptr;}
-    cached.store(method,std::memory_order_release);
-    return method;
+    if(!loaded.position||!loaded.limit||!loaded.is_read_only||env->ExceptionCheck()){if(env->ExceptionCheck())env->ExceptionClear();return false;}
+    cached=loaded;ready.store(true,std::memory_order_release);out=cached;return true;
 }
-bool direct(JNIEnv *env,jobject b,void **p,uint64_t &size,bool writable=false){if(!b)return false;jlong n=env->GetDirectBufferCapacity(b);if(n<=0||uint64_t(n)>SIZE_MAX)return false;*p=env->GetDirectBufferAddress(b);size=uint64_t(n);if(!*p)return false;if(writable){auto method=buffer_is_read_only_method(env);bool ro=!method||env->CallBooleanMethod(b,method);if(env->ExceptionCheck()||ro)return false;}return true;}
+bool direct(JNIEnv *env,jobject b,void **p,uint64_t &size,bool writable=false){
+    if(!b)return false;
+    jlong cap=env->GetDirectBufferCapacity(b);
+    if(cap<=0||uint64_t(cap)>SIZE_MAX)return false;
+    void *base=env->GetDirectBufferAddress(b);
+    if(!base)return false;
+    BufferMethods methods{};
+    if(!resolve_buffer_methods(env,methods))return false;
+    jint pos=env->CallIntMethod(b,methods.position);
+    if(env->ExceptionCheck()){env->ExceptionClear();return false;}
+    jint lim=env->CallIntMethod(b,methods.limit);
+    if(env->ExceptionCheck()){env->ExceptionClear();return false;}
+    if(pos<0||lim<pos||jlong(lim)>cap)return false;
+    const uint64_t remaining=uint64_t(lim-pos);
+    if(remaining==0)return false;
+    if(writable){
+        bool ro=env->CallBooleanMethod(b,methods.is_read_only)==JNI_TRUE;
+        if(env->ExceptionCheck()||ro){if(env->ExceptionCheck())env->ExceptionClear();return false;}
+    }
+    *p=static_cast<uint8_t*>(base)+size_t(pos);
+    size=remaining;
+    return true;
+}
 bool shape(int w,int h,int stride,uint64_t capacity,uint64_t channels=3){return w>0&&h>0&&stride>0&&uint64_t(w)*h<=max_frame_pixels&&uint64_t(stride)>=uint64_t(w)*channels&&(uint64_t(h)-1)*uint64_t(stride)+uint64_t(w)*channels<=capacity;}
 MgcHash digest(const char *hex){MgcHash h{};auto digit=[](char c){return c<='9'?c-'0':c-'a'+10;};for(size_t i=0;i<32;++i)h.bytes[i]=uint8_t(digit(hex[i*2])*16+digit(hex[i*2+1]));return h;}
 struct CachedInput;

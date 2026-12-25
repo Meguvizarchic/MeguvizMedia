@@ -11,9 +11,13 @@
 #include "../../src/descriptor.h"
 #include "../../src/frame_private.h"
 #include "interpolate_pts.hpp"
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
+#include <limits>
 #include <mutex>
 #include <new>
 
@@ -30,11 +34,15 @@ struct Effect {
 #endif
     MgrSession *session=nullptr;
     std::mutex mutex;
+    std::condition_variable cv;
     Job *active=nullptr;
     unsigned submitting=0;
+    unsigned cancelling=0;
+    unsigned in_callback=0;
     bool cancelled=false,closing=false;
     MgcTicket *ticket=nullptr;
 };
+thread_local Effect *active_callback_effect=nullptr;
 struct Job {std::atomic<uint32_t> refs{1};Effect *effect;MgmEffectRequest request;MgmEffectCompletionFn callback;void *context;MgcContextFn retain_context,release_context;};
 Effect *effect(MgmEffect *e){return reinterpret_cast<Effect*>(e);}
 using mgm_detail::copy_desc;
@@ -105,7 +113,9 @@ void completed(void *p,uint64_t id,MgcStatus status,MgrResult *result){auto j=st
 #endif
         }
     }
-    if(result)mgr_result_release(result);j->callback(j->context,id,status,output);
+    if(result){
+        mgr_result_release(result);
+    }
     MgcTicket *ticket=nullptr;
     {
         std::lock_guard<std::mutex> lock(j->effect->mutex);
@@ -114,8 +124,21 @@ void completed(void *p,uint64_t id,MgcStatus status,MgrResult *result){auto j=st
             j->effect->ticket=nullptr;
             j->effect->active=nullptr;
         }
+        ++j->effect->in_callback;
     }
     if(ticket)mgc_ticket_release(ticket);
+    struct CallbackGuard {
+        Effect *effect;
+        Effect *previous;
+        ~CallbackGuard(){
+            active_callback_effect=previous;
+            std::lock_guard<std::mutex> lock(effect->mutex);
+            --effect->in_callback;
+            effect->cv.notify_all();
+        }
+    } guard{j->effect,active_callback_effect};
+    active_callback_effect=j->effect;
+    j->callback(j->context,id,status,output);
 }
 MgcStatus query(MgmEffect *e,MgcCapability *c){if(!e)return MGC_INVALID_ARGUMENT;MgcCapability value{};uint32_t size=0;auto status=copy_desc(c,offsetof(MgcCapability,reserved),value,&size);if(status)return status;if(!zero(value.reserved))return MGC_INVALID_ARGUMENT;value.feature=MGC_CAP_HOST_JOB_ASYNC;value.advertised=1;value.enabled=1;value.probe_result=MGC_SUCCESS;value.workload_qualified=0;value.reason=MGC_SUCCESS;write_desc(c,value,size);return MGC_SUCCESS;}
 bool supported_color(const MgmColor &color){
@@ -140,7 +163,8 @@ MgcStatus submit(MgmEffect *opaque,const MgmEffectRequest *r,MgmEffectCompletion
         ++e->submitting;
     }
     MgrRequest request{};request.header=MGC_HEADER_INIT(MgrRequest);request.request_id=r->request_id;request.batch_event=r->batch_event?batch_event:nullptr;request.left=a.content;request.right=b.content;request.alpha=r->alpha;request.output.header=MGC_HEADER_INIT(MgrOutputSpec);request.output.width=info.width;request.output.height=info.height;request.output.format=info.format;request.output.row_stride_bytes=uint64_t(info.width)*(info.format==MGC_FORMAT_RGBA8?4:3);request.flow_scale=r->algorithm_scale;
-    if(info.format==MGC_FORMAT_RGBA8){request.output_storage_usage=MGC_RESOURCE_ANDROID_AHB;request.output_sync_mode=r->output_sync_mode;}
+    request.output_sync_mode=r->output_sync_mode;
+    if(info.format==MGC_FORMAT_RGBA8){request.output_storage_usage=MGC_RESOURCE_ANDROID_AHB;}
     mgc_lease_retain(a.content);mgc_lease_retain(b.content);MgcTicket *ticket=nullptr;
 #if defined(MGM_EXPERIMENTAL_SHARED_PLAN)
     status=e->shared_ahb?mgr_private_submit_shared_ahb(e->session,&request,completed,job,retain_job,release_job,&ticket):
@@ -150,6 +174,7 @@ MgcStatus submit(MgmEffect *opaque,const MgmEffectRequest *r,MgmEffectCompletion
 #endif
     if(status==MGC_ACCEPTED){mgm_frame_release(r->left);mgm_frame_release(r->right);}
     else {mgc_lease_release(a.content);mgc_lease_release(b.content);}
+    MgcTicket *cancel_ticket=nullptr;
     {
         std::lock_guard<std::mutex> lock(e->mutex);
         // Completion can free the slot before this submit call receives its
@@ -157,11 +182,26 @@ MgcStatus submit(MgmEffect *opaque,const MgmEffectRequest *r,MgmEffectCompletion
         if(e->active==job){
             if(status==MGC_ACCEPTED){
                 e->ticket=ticket;
-                if(e->cancelled)mgr_cancel(e->session,ticket);
+                if(e->cancelled&&ticket){cancel_ticket=ticket;mgc_ticket_retain(cancel_ticket);}
                 ticket=nullptr;
             }else e->active=nullptr;
         }
-        --e->submitting;
+        if(!cancel_ticket){
+            --e->submitting;
+            e->cv.notify_all();
+        }
+    }
+    if(cancel_ticket){
+        struct SubmitCancelGuard {
+            Effect *effect;
+            ~SubmitCancelGuard(){
+                std::lock_guard<std::mutex> lock(effect->mutex);
+                --effect->submitting;
+                effect->cv.notify_all();
+            }
+        } guard{e};
+        mgr_cancel(e->session,cancel_ticket);
+        mgc_ticket_release(cancel_ticket);
     }
     if(ticket)mgc_ticket_release(ticket);
     drop_job(job);
@@ -170,12 +210,60 @@ MgcStatus submit(MgmEffect *opaque,const MgmEffectRequest *r,MgmEffectCompletion
 MgcStatus cancel(MgmEffect *opaque,uint64_t id){
     if(!opaque)return MGC_INVALID_ARGUMENT;
     auto e=effect(opaque);
-    std::lock_guard<std::mutex> lock(e->mutex);
-    if(!e->active||e->active->request.request_id!=id)return MGC_SUCCESS;
-    e->cancelled=true;
-    return e->ticket?mgr_cancel(e->session,e->ticket):MGC_SUCCESS;
+    MgcTicket *ticket=nullptr;
+    {
+        std::lock_guard<std::mutex> lock(e->mutex);
+        if(!e->active||e->active->request.request_id!=id)return MGC_SUCCESS;
+        e->cancelled=true;
+        ticket=e->ticket;
+        if(ticket){mgc_ticket_retain(ticket);++e->cancelling;}
+    }
+    if(!ticket)return MGC_SUCCESS;
+    struct CancelGuard {
+        Effect *effect;
+        ~CancelGuard(){
+            std::lock_guard<std::mutex> lock(effect->mutex);
+            --effect->cancelling;
+            effect->cv.notify_all();
+        }
+    } guard{e};
+    const auto status=mgr_cancel(e->session,ticket);
+    mgc_ticket_release(ticket);
+    return status;
 }
-MgcStatus drain(MgmEffect *opaque,uint64_t timeout){return opaque?mgr_drain(effect(opaque)->session,timeout):MGC_INVALID_ARGUMENT;}
+MgcStatus drain(MgmEffect *opaque,uint64_t timeout){
+    if(!opaque)return MGC_INVALID_ARGUMENT;
+    auto e=effect(opaque);
+    if(active_callback_effect==e)return MGC_BUSY;
+    const bool infinite=timeout==UINT64_MAX;
+    const auto clamped=std::min<uint64_t>(timeout,uint64_t((std::numeric_limits<int64_t>::max)()/2));
+    const auto deadline=infinite
+        ? std::chrono::steady_clock::time_point::max()
+        : std::chrono::steady_clock::now()+std::chrono::nanoseconds(clamped);
+    auto remaining_ns=[&]()->uint64_t{
+        if(infinite)return UINT64_MAX;
+        const auto now=std::chrono::steady_clock::now();
+        if(now>=deadline)return 0;
+        return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(deadline-now).count());
+    };
+    const auto idle=[&]{return !e->submitting&&!e->cancelling&&!e->active&&!e->in_callback;};
+    for(;;){
+        auto status=mgr_drain(e->session,remaining_ns());
+        if(status)return status;
+        std::unique_lock<std::mutex> lock(e->mutex);
+        if(idle())return MGC_SUCCESS;
+        if(timeout==0)return MGC_TIMEOUT;
+        if(infinite){
+            e->cv.wait(lock,idle);
+        }else{
+            const auto rem=remaining_ns();
+            if(rem==0)return MGC_TIMEOUT;
+            if(!e->cv.wait_for(lock,std::chrono::nanoseconds(rem),idle)){
+                return MGC_TIMEOUT;
+            }
+        }
+    }
+}
 }
 extern "C" {
 MgcStatus mgm_rife_frame_observation(MgmFrame *frame,MgrJobObservation *out){
@@ -205,7 +293,7 @@ MgcStatus mgm_private_rife_effect_shared(MgrPlan* plan,MgmEffect** out,MgmEffect
     return status;
 }
 #endif
-MgcStatus mgm_rife_effect_release(MgmEffect *opaque){if(!opaque)return MGC_INVALID_ARGUMENT;auto e=effect(opaque);{std::lock_guard<std::mutex> lock(e->mutex);if(e->active||e->submitting||e->closing)return MGC_BUSY;e->closing=true;}auto status=mgr_session_close(e->session);if(status){std::lock_guard<std::mutex> lock(e->mutex);e->closing=false;return status;}
+MgcStatus mgm_rife_effect_release(MgmEffect *opaque){if(!opaque)return MGC_INVALID_ARGUMENT;auto e=effect(opaque);{std::lock_guard<std::mutex> lock(e->mutex);if(e->active||e->submitting||e->cancelling||e->in_callback||e->closing)return MGC_BUSY;e->closing=true;}auto status=mgr_session_close(e->session);if(status){std::lock_guard<std::mutex> lock(e->mutex);e->closing=false;return status;}
 #if defined(MGM_EXPERIMENTAL_SHARED_PLAN)
     if(e->shared_plan){mgr_private_release_shared_ahb(e->shared_plan);mgr_plan_release(e->shared_plan);e->shared_plan=nullptr;}
 #endif

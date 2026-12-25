@@ -8,8 +8,8 @@
 
 #include "qcom_motion.h"
 #include "qcom_candidate_projection.h"
+#include "qcom_jni_handles.hpp"
 
-#include <atomic>
 #include <cstdint>
 #include <jni.h>
 
@@ -17,83 +17,34 @@ namespace {
 constexpr jlong pixels = QCOM_MOTION_WIDTH * QCOM_MOTION_HEIGHT;
 constexpr jlong cells = QCOM_MOTION_GRID_WIDTH * QCOM_MOTION_GRID_HEIGHT;
 constexpr jlong candidateBytes = cells * 2 * QCOM_MOTION_CANDIDATE_COUNT * 4 * sizeof(float);
-
-jmethodID bufferIsReadOnlyMethod(JNIEnv *env)
-{
-    static std::atomic<jmethodID> cached{nullptr};
-    jmethodID method = cached.load(std::memory_order_acquire);
-    if (method) return method;
-    jclass cls = env->FindClass("java/nio/Buffer");
-    if (!cls || env->ExceptionCheck()) {
-        if (env->ExceptionCheck()) env->ExceptionClear();
-        if (cls) env->DeleteLocalRef(cls);
-        return nullptr;
-    }
-    method = env->GetMethodID(cls, "isReadOnly", "()Z");
-    env->DeleteLocalRef(cls);
-    if (!method || env->ExceptionCheck()) {
-        if (env->ExceptionCheck()) env->ExceptionClear();
-        return nullptr;
-    }
-    cached.store(method, std::memory_order_release);
-    return method;
-}
-
-void *direct(JNIEnv *env, jobject buffer, jlong bytes, bool writable = false)
-{
-    if (!buffer || env->GetDirectBufferCapacity(buffer) < bytes)
-        return nullptr;
-    void *address = env->GetDirectBufferAddress(buffer);
-    if (!address) return nullptr;
-    if (writable) {
-        jmethodID method = bufferIsReadOnlyMethod(env);
-        bool readOnly = !method || env->CallBooleanMethod(buffer, method);
-        if (env->ExceptionCheck() || readOnly) {
-            if (env->ExceptionCheck()) env->ExceptionClear();
-            return nullptr;
-        }
-    }
-    return address;
-}
-
-float *directFloats(JNIEnv *env, jobject buffer, jlong bytes, bool writable = false)
-{
-    auto *result = static_cast<float *>(direct(env, buffer, bytes, writable));
-    return reinterpret_cast<uintptr_t>(result) % alignof(float) == 0 ? result : nullptr;
-}
-
-uint8_t *directBytes(JNIEnv *env, jobject buffer, jlong bytes, bool writable = false)
-{
-    return static_cast<uint8_t *>(direct(env, buffer, bytes, writable));
-}
 }
 
 extern "C" JNIEXPORT jlong JNICALL
 Java_io_github_jichuo1_meguviz_media_QcomMotionNative_create(JNIEnv *, jclass)
 {
-    return reinterpret_cast<jlong>(qcom_motion_create(0));
+    return qcom_jni::registerMotion(qcom_motion_create(0));
 }
 
 extern "C" JNIEXPORT jint JNICALL
 Java_io_github_jichuo1_meguviz_media_QcomMotionNative_estimate(JNIEnv *env, jclass, jlong handle, jobject previous,
                                                               jobject current, jobject vectors, jobject confidence)
 {
-    auto *previousBytes = static_cast<const uint8_t *>(direct(env, previous, pixels));
-    auto *currentBytes = static_cast<const uint8_t *>(direct(env, current, pixels));
-    auto *vectorBytes = static_cast<float *>(direct(env, vectors, cells * 4 * sizeof(float), true));
-    auto *confidenceBytes = static_cast<float *>(direct(env, confidence, cells * 2 * sizeof(float), true));
-    if ((confidence && !confidenceBytes) ||
-        (vectorBytes && reinterpret_cast<uintptr_t>(vectorBytes) % alignof(float)) ||
-        (confidenceBytes && reinterpret_cast<uintptr_t>(confidenceBytes) % alignof(float)))
+    auto motion = qcom_jni::acquireMotion(handle);
+    if (!motion) return -1;
+    auto *previousBytes = static_cast<const uint8_t *>(qcom_jni::direct(env, previous, pixels));
+    auto *currentBytes = static_cast<const uint8_t *>(qcom_jni::direct(env, current, pixels));
+    auto *vectorBytes = qcom_jni::directFloats(env, vectors, cells * 4 * sizeof(float), true);
+    auto *confidenceBytes = confidence ? qcom_jni::directFloats(env, confidence, cells * 2 * sizeof(float), true) : nullptr;
+    if (!previousBytes || !currentBytes || !vectorBytes || (confidence && !confidenceBytes))
         return -1;
-    return qcom_motion_estimate(reinterpret_cast<QcomMotion *>(handle), previousBytes, currentBytes,
+    return qcom_motion_estimate(motion.get(), previousBytes, currentBytes,
                                 vectorBytes, confidenceBytes, nullptr);
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_io_github_jichuo1_meguviz_media_QcomMotionNative_destroy(JNIEnv *, jclass, jlong handle)
 {
-    qcom_motion_destroy(reinterpret_cast<QcomMotion *>(handle));
+    qcom_jni::destroyMotion(handle);
 }
 
 extern "C" JNIEXPORT jint JNICALL
@@ -101,14 +52,16 @@ Java_io_github_jichuo1_meguviz_media_QcomMotionNative_estimateCandidates(
     JNIEnv *env, jclass, jlong handle, jobject previous, jobject current, jobject vectors,
     jobject confidence, jobject candidates)
 {
-    const auto *previousBytes = static_cast<const uint8_t *>(direct(env, previous, pixels));
-    const auto *currentBytes = static_cast<const uint8_t *>(direct(env, current, pixels));
-    auto *vectorBytes = directFloats(env, vectors, cells * 4 * sizeof(float), true);
-    auto *confidenceBytes = directFloats(env, confidence, cells * 2 * sizeof(float), true);
-    auto *candidateOutput = directFloats(env, candidates, candidateBytes, true);
-    if (confidence && !confidenceBytes)
+    auto motion = qcom_jni::acquireMotion(handle);
+    if (!motion) return -1;
+    const auto *previousBytes = static_cast<const uint8_t *>(qcom_jni::direct(env, previous, pixels));
+    const auto *currentBytes = static_cast<const uint8_t *>(qcom_jni::direct(env, current, pixels));
+    auto *vectorBytes = qcom_jni::directFloats(env, vectors, cells * 4 * sizeof(float), true);
+    auto *confidenceBytes = confidence ? qcom_jni::directFloats(env, confidence, cells * 2 * sizeof(float), true) : nullptr;
+    auto *candidateOutput = qcom_jni::directFloats(env, candidates, candidateBytes, true);
+    if (!previousBytes || !currentBytes || !vectorBytes || !candidateOutput || (confidence && !confidenceBytes))
         return -1;
-    return qcom_motion_estimate_candidates(reinterpret_cast<QcomMotion *>(handle), previousBytes,
+    return qcom_motion_estimate_candidates(motion.get(), previousBytes,
         currentBytes, vectorBytes, confidenceBytes, candidateOutput, nullptr, QCOM_MOTION_CANDIDATE_WIDE);
 }
 
@@ -117,18 +70,21 @@ Java_io_github_jichuo1_meguviz_media_QcomMotionNative_estimateExtended(
     JNIEnv *env, jclass, jlong handle, jobject previous, jobject current, jobject vectors,
     jobject confidence, jobject candidates, jobject staticMask, jobject visibility)
 {
-    const auto *previousBytes = static_cast<const uint8_t *>(direct(env, previous, pixels));
-    const auto *currentBytes = static_cast<const uint8_t *>(direct(env, current, pixels));
-    auto *vectorBytes = directFloats(env, vectors, cells * 4 * sizeof(float), true);
-    auto *confidenceBytes = directFloats(env, confidence, cells * 2 * sizeof(float), true);
-    auto *candidateOutput = candidates ? directFloats(env, candidates, candidateBytes, true) : nullptr;
-    auto *maskOutput = staticMask ? directBytes(env, staticMask, QCOM_MOTION_STATIC_BYTES, true) : nullptr;
+    auto motion = qcom_jni::acquireMotion(handle);
+    if (!motion) return -1;
+    const auto *previousBytes = static_cast<const uint8_t *>(qcom_jni::direct(env, previous, pixels));
+    const auto *currentBytes = static_cast<const uint8_t *>(qcom_jni::direct(env, current, pixels));
+    auto *vectorBytes = qcom_jni::directFloats(env, vectors, cells * 4 * sizeof(float), true);
+    auto *confidenceBytes = confidence ? qcom_jni::directFloats(env, confidence, cells * 2 * sizeof(float), true) : nullptr;
+    auto *candidateOutput = candidates ? qcom_jni::directFloats(env, candidates, candidateBytes, true) : nullptr;
+    auto *maskOutput = staticMask ? qcom_jni::directBytes(env, staticMask, QCOM_MOTION_STATIC_BYTES, true) : nullptr;
     auto *visibilityOutput = visibility
-        ? directFloats(env, visibility, QCOM_MOTION_VISIBILITY_FLOATS * sizeof(float), true) : nullptr;
-    if ((confidence && !confidenceBytes) || (candidates && !candidateOutput) ||
+        ? qcom_jni::directFloats(env, visibility, QCOM_MOTION_VISIBILITY_FLOATS * sizeof(float), true) : nullptr;
+    if (!previousBytes || !currentBytes || !vectorBytes ||
+        (confidence && !confidenceBytes) || (candidates && !candidateOutput) ||
         (staticMask && !maskOutput) || (visibility && !visibilityOutput))
         return -1;
-    return qcom_motion_estimate_extended(reinterpret_cast<QcomMotion *>(handle), previousBytes,
+    return qcom_motion_estimate_extended(motion.get(), previousBytes,
         currentBytes, vectorBytes, confidenceBytes, candidateOutput, maskOutput, visibilityOutput,
         nullptr, QCOM_MOTION_CANDIDATE_WIDE);
 }
@@ -136,7 +92,8 @@ Java_io_github_jichuo1_meguviz_media_QcomMotionNative_estimateExtended(
 extern "C" JNIEXPORT void JNICALL
 Java_io_github_jichuo1_meguviz_media_QcomMotionNative_setSubpixel(JNIEnv *, jclass, jlong handle, jboolean enabled)
 {
-    qcom_motion_set_subpixel(reinterpret_cast<QcomMotion *>(handle), enabled ? 1 : 0);
+    auto motion = qcom_jni::acquireMotion(handle);
+    if (motion) qcom_motion_set_subpixel(motion.get(), enabled ? 1 : 0);
 }
 
 /* Runtime static-classification thresholds, in thousandths of a normalized luma
@@ -145,8 +102,9 @@ extern "C" JNIEXPORT jint JNICALL
 Java_io_github_jichuo1_meguviz_media_QcomMotionNative_setStaticThresholds(
     JNIEnv *, jclass, jlong handle, jint thresholdMilli, jint neighborMilli)
 {
-    if (thresholdMilli <= 0 || neighborMilli < thresholdMilli) return -1;
-    return qcom_motion_set_static_thresholds(reinterpret_cast<QcomMotion *>(handle), thresholdMilli, neighborMilli);
+    auto motion = qcom_jni::acquireMotion(handle);
+    if (!motion || thresholdMilli <= 0 || neighborMilli < thresholdMilli) return -1;
+    return qcom_motion_set_static_thresholds(motion.get(), thresholdMilli, neighborMilli);
 }
 
 /* Opt-in consumption of the static classification at warp time. */
@@ -154,7 +112,8 @@ extern "C" JNIEXPORT void JNICALL
 Java_io_github_jichuo1_meguviz_media_QcomMotionNative_setStaticGate(
     JNIEnv *, jclass, jlong handle, jboolean enabled)
 {
-    qcom_motion_set_static_gate(reinterpret_cast<QcomMotion *>(handle), enabled ? 1 : 0);
+    auto motion = qcom_jni::acquireMotion(handle);
+    if (motion) qcom_motion_set_static_gate(motion.get(), enabled ? 1 : 0);
 }
 
 /* Cost reducers.  Mode 1 (the default when this module is enabled) runs the
@@ -168,8 +127,9 @@ extern "C" JNIEXPORT jint JNICALL
 Java_io_github_jichuo1_meguviz_media_QcomMotionNative_setAdaptive(
     JNIEnv *, jclass, jlong handle, jboolean enabled, jint confidenceMilli)
 {
-    return qcom_motion_set_adaptive(reinterpret_cast<QcomMotion *>(handle), enabled ? 1 : 0,
-                                    confidenceMilli);
+    auto motion = qcom_jni::acquireMotion(handle);
+    if (!motion) return -1;
+    return qcom_motion_set_adaptive(motion.get(), enabled ? 1 : 0, confidenceMilli);
 }
 
 /* Compact-to-atlas projection consumed by the warp's candidate sampler.  The
@@ -178,6 +138,6 @@ extern "C" JNIEXPORT jint JNICALL
 Java_io_github_jichuo1_meguviz_media_QcomMotionNative_prepareCandidates(
     JNIEnv *env, jclass, jobject raw, jobject atlas)
 {
-    return qcom_prepare_candidates(directFloats(env, raw, QCOM_ATLAS_RAW_FLOATS * sizeof(float)),
-                                   directFloats(env, atlas, QCOM_ATLAS_FLOATS * sizeof(float), true));
+    return qcom_prepare_candidates(qcom_jni::directFloats(env, raw, QCOM_ATLAS_RAW_FLOATS * sizeof(float)),
+                                   qcom_jni::directFloats(env, atlas, QCOM_ATLAS_FLOATS * sizeof(float), true));
 }
