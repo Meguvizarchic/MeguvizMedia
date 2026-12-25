@@ -160,4 +160,14 @@ public class FrameGenerationSessionTest {
         session.close();
         assertEquals(2, backend.closeCalls);
     }
+
+    @Test public void exposesQualificationModelId() {
+        assertNull(session.modelId());
+        FrameGenerationProfile.Qualification rifeV422 = profile.qualifyRife(
+            AndroidMediaSession.AHB_HOST_WAIT, 8, 12, MediaNative.MODEL_RIFE_V4_22_LITE);
+        FrameGenerationSession rifeSession = new FrameGenerationSession(rifeV422, new Backend(), () -> now);
+        assertEquals(FrameGenerationProfile.Backend.RIFE, rifeSession.backend());
+        assertEquals(MediaNative.MODEL_RIFE_V4_22_LITE, rifeSession.modelId());
+        rifeSession.close();
+    }
 }

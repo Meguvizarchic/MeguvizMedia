@@ -49,7 +49,7 @@ public final class FrameGenerationProfile {
         if (backend == null || pairToDrawP95Ns <= 0) {
             throw new IllegalArgumentException("invalid frame generation qualification");
         }
-        return new Qualification(this, backend, pairToDrawP95Ns, 0, 0, 0, 0);
+        return new Qualification(this, backend, pairToDrawP95Ns, 0, 0, 0, 0, null);
     }
 
     /** Qualifies an exact RIFE configuration at the source frame size. */
@@ -57,25 +57,70 @@ public final class FrameGenerationProfile {
         return qualifyRife(width, height, syncPath, flowScale, pairToDrawP95Ns);
     }
 
+    /** Qualifies an exact RIFE configuration at the source frame size, bound to a specific catalog model ID. */
+    public Qualification qualifyRife(int syncPath, int flowScale, long pairToDrawP95Ns, String modelId) {
+        return qualifyRife(width, height, syncPath, flowScale, pairToDrawP95Ns, modelId);
+    }
+
     /** Qualifies RIFE at the measured processing size, which may be smaller than the source. */
     public Qualification qualifyRife(int processingWidth, int processingHeight, int syncPath,
                                       int flowScale, long pairToDrawP95Ns) {
+        return qualifyRifeInternal(processingWidth, processingHeight, syncPath, flowScale, pairToDrawP95Ns, null);
+    }
+
+    /** Qualifies RIFE at the measured processing size, bound to a specific catalog model ID. */
+    public Qualification qualifyRife(int processingWidth, int processingHeight, int syncPath,
+                                      int flowScale, long pairToDrawP95Ns, String modelId) {
+        if (!validModelId(modelId)) {
+            throw new IllegalArgumentException("invalid RIFE model id");
+        }
+        return qualifyRifeInternal(processingWidth, processingHeight, syncPath, flowScale, pairToDrawP95Ns, modelId);
+    }
+
+    private static boolean validModelId(String modelId) {
+        if (modelId == null || modelId.isEmpty() || modelId.length() > 64) return false;
+        for (int i = 0; i < modelId.length(); i++) {
+            char c = modelId.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    private Qualification qualifyRifeInternal(int processingWidth, int processingHeight, int syncPath,
+                                              int flowScale, long pairToDrawP95Ns, String modelId) {
         if (processingWidth <= 0 || processingWidth > width || processingHeight <= 0 || processingHeight > height
                 || (syncPath != AndroidMediaSession.AHB_HOST_WAIT && syncPath != AndroidMediaSession.AHB_GPU_SYNC)
                 || (flowScale != 4 && flowScale != 6 && flowScale != 8) || pairToDrawP95Ns <= 0) {
             throw new IllegalArgumentException("invalid RIFE qualification");
         }
         return new Qualification(this, Backend.RIFE, pairToDrawP95Ns, processingWidth, processingHeight,
-            syncPath, flowScale);
+            syncPath, flowScale, modelId);
     }
 
     /** Choose among already validated configurations within the budget. Prefer the largest processing
      * extent by pixel count, then finer flow, lower latency, and host wait at equal cost. */
     public Qualification selectRife(Qualification... variants) {
         Qualification best = null;
+        if (variants == null) return null;
         for (Qualification variant : variants) {
             if (usable(variant, Backend.RIFE) && variant.rifePath != 0
                     && (best == null || prefersRife(variant, best))) best = variant;
+        }
+        return best;
+    }
+
+    /** Choose among already validated configurations within the budget when cross-model
+     * candidates (e.g. rife-v4.22-lite at scale 8 vs rife-v4.6 at scale 4) have already
+     * passed visual quality gates. Prefer the largest processing extent by pixel count,
+     * then lowest measured latency, finer flow scale, and host wait at equal cost. */
+    public Qualification selectRifeForLowestLatency(Qualification... variants) {
+        Qualification best = null;
+        if (variants == null) return null;
+        for (Qualification variant : variants) {
+            if (usable(variant, Backend.RIFE) && variant.rifePath != 0
+                    && (best == null || prefersRifeLowestLatency(variant, best))) best = variant;
         }
         return best;
     }
@@ -87,6 +132,17 @@ public final class FrameGenerationProfile {
         if (candidate.flowScale != best.flowScale) return candidate.flowScale < best.flowScale;
         if (candidate.pairToDrawP95Ns != best.pairToDrawP95Ns)
             return candidate.pairToDrawP95Ns < best.pairToDrawP95Ns;
+        return candidate.rifePath == AndroidMediaSession.AHB_HOST_WAIT
+            && best.rifePath != AndroidMediaSession.AHB_HOST_WAIT;
+    }
+
+    private static boolean prefersRifeLowestLatency(Qualification candidate, Qualification best) {
+        long pixels = (long) candidate.rifeWidth * candidate.rifeHeight;
+        long bestPixels = (long) best.rifeWidth * best.rifeHeight;
+        if (pixels != bestPixels) return pixels > bestPixels;
+        if (candidate.pairToDrawP95Ns != best.pairToDrawP95Ns)
+            return candidate.pairToDrawP95Ns < best.pairToDrawP95Ns;
+        if (candidate.flowScale != best.flowScale) return candidate.flowScale < best.flowScale;
         return candidate.rifePath == AndroidMediaSession.AHB_HOST_WAIT
             && best.rifePath != AndroidMediaSession.AHB_HOST_WAIT;
     }
@@ -116,9 +172,11 @@ public final class FrameGenerationProfile {
         public final long pairToDrawP95Ns;
         /** Exact RIFE processing geometry and options. Zero for legacy and QCOM qualifications. */
         public final int rifeWidth, rifeHeight, rifePath, flowScale;
+        /** Optional catalog model ID bound to this RIFE qualification; null when unspecified or QCOM. */
+        public final String modelId;
 
         private Qualification(FrameGenerationProfile profile, Backend backend, long pairToDrawP95Ns,
-                              int rifeWidth, int rifeHeight, int rifePath, int flowScale) {
+                              int rifeWidth, int rifeHeight, int rifePath, int flowScale, String modelId) {
             this.profile = profile;
             this.backend = backend;
             this.pairToDrawP95Ns = pairToDrawP95Ns;
@@ -126,6 +184,7 @@ public final class FrameGenerationProfile {
             this.rifeHeight = rifeHeight;
             this.rifePath = rifePath;
             this.flowScale = flowScale;
+            this.modelId = modelId;
         }
 
         boolean fits(long nowNs, long deadlineNs) {

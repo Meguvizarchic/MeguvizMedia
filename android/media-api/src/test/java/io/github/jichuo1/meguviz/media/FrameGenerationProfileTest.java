@@ -193,4 +193,59 @@ public class FrameGenerationProfileTest {
             assertFalse(AndroidMediaSession.validAhbProbe(missingFence, 1280, 720, AHB_GPU_SYNC));
         }
     }
+
+    @Test public void bindsModelIdAndRejectsBlankOrWhitespaceModelIds() {
+        FrameGenerationProfile p = profile(1920, 1080);
+        FrameGenerationProfile.Qualification v422 =
+            p.qualifyRife(AHB_HOST_WAIT, 8, 12_000_000, MediaNative.MODEL_RIFE_V4_22_LITE);
+        assertEquals(MediaNative.MODEL_RIFE_V4_22_LITE, v422.modelId);
+        assertEquals(1920, v422.rifeWidth);
+        assertEquals(1080, v422.rifeHeight);
+        assertEquals(8, v422.flowScale);
+
+        FrameGenerationProfile.Qualification downsampled =
+            p.qualifyRife(1280, 720, AHB_GPU_SYNC, 6, 9_500_000, MediaNative.MODEL_RIFE_V4_6);
+        assertEquals(MediaNative.MODEL_RIFE_V4_6, downsampled.modelId);
+        assertNull(p.qualifyRife(AHB_HOST_WAIT, 4, 20_000_000).modelId);
+        assertNull(p.qualify(RIFE, 20_000_000).modelId);
+
+        assertThrows(IllegalArgumentException.class,
+            () -> p.qualifyRife(AHB_HOST_WAIT, 8, 12_000_000, null));
+        assertThrows(IllegalArgumentException.class,
+            () -> p.qualifyRife(AHB_HOST_WAIT, 8, 12_000_000, ""));
+        assertThrows(IllegalArgumentException.class,
+            () -> p.qualifyRife(AHB_HOST_WAIT, 8, 12_000_000, "   "));
+        assertThrows(IllegalArgumentException.class,
+            () -> p.qualifyRife(AHB_HOST_WAIT, 8, 12_000_000, " rife-v4.22-lite "));
+        assertThrows(IllegalArgumentException.class,
+            () -> p.qualifyRife(AHB_HOST_WAIT, 8, 12_000_000, "rife-v4.22\nlite"));
+        assertThrows(IllegalArgumentException.class,
+            () -> p.qualifyRife(AHB_HOST_WAIT, 8, 12_000_000, "rife v4.22"));
+        assertEquals(0, MediaNative.frameSupportedModels().length);
+    }
+
+    @Test public void selectRifeForLowestLatencyPrefersFasterCrossModelParetoCandidate() {
+        FrameGenerationProfile p = profile(1920, 1080);
+        FrameGenerationProfile.Qualification v46Scale4 =
+            p.qualifyRife(AHB_HOST_WAIT, 4, 21_000_000, MediaNative.MODEL_RIFE_V4_6);
+        FrameGenerationProfile.Qualification v422Scale8 =
+            p.qualifyRife(AHB_HOST_WAIT, 8, 11_000_000, MediaNative.MODEL_RIFE_V4_22_LITE);
+        FrameGenerationProfile.Qualification downsampledFast =
+            p.qualifyRife(1280, 720, AHB_GPU_SYNC, 8, 6_000_000, MediaNative.MODEL_RIFE_V4_22_LITE);
+
+        // Existing selectRife still prioritizes finer flowScale (4 < 8) at equal resolution.
+        assertSame(v46Scale4, p.selectRife(v46Scale4, v422Scale8, downsampledFast));
+        // selectRifeForLowestLatency keeps full resolution over downsampled, then picks lowest latency.
+        assertSame(v422Scale8, p.selectRifeForLowestLatency(v46Scale4, v422Scale8, downsampledFast));
+        assertSame(v422Scale8, p.selectRifeForLowestLatency(downsampledFast, v422Scale8, v46Scale4));
+
+        // Equal latency tie-breaks by finer flowScale, then host wait.
+        FrameGenerationProfile.Qualification tiedFinerGpu =
+            p.qualifyRife(AHB_GPU_SYNC, 6, 11_000_000, MediaNative.MODEL_RIFE_V4_22_LITE);
+        FrameGenerationProfile.Qualification tiedFinerHost =
+            p.qualifyRife(AHB_HOST_WAIT, 6, 11_000_000, MediaNative.MODEL_RIFE_V4_22_LITE);
+        assertSame(tiedFinerGpu, p.selectRifeForLowestLatency(v422Scale8, tiedFinerGpu));
+        assertSame(tiedFinerHost, p.selectRifeForLowestLatency(tiedFinerGpu, tiedFinerHost));
+        assertNull(p.selectRifeForLowestLatency((FrameGenerationProfile.Qualification[]) null));
+    }
 }

@@ -116,6 +116,8 @@ public final class FrameGenerationSession implements WindowBackend {
     }
 
     public FrameGenerationProfile.Backend backend() { return qualification.backend; }
+    /** Catalog model ID bound to the active qualification, or null when unspecified or QCOM. */
+    public String modelId() { return qualification.modelId; }
 
     @Override public Object capture(int oes, float[] transform, long sourceId, long ptsUs) {
         checkOpen();

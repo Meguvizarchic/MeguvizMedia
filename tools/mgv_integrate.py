@@ -71,7 +71,7 @@ def composition_size_profiles(toolchain):
         raise ValueError("invalid composition toolchain")
     layers = toolchain.get("ncnn_layer_profile", "full")
     relocations = toolchain.get("android_packed_relocations", "OFF")
-    if layers not in ("full", "rife46", "rife46-arm64") or relocations not in ("ON", "OFF"):
+    if layers not in ("full", "rife46", "rife46-arm64", "rife422lite", "rife422lite-arm64") or relocations not in ("ON", "OFF"):
         raise ValueError("unsupported ncnn layer or relocation profile in the composition lock")
     return {"ncnn_layer_profile": layers, "android_packed_relocations": relocations}
 
@@ -83,9 +83,11 @@ def require_composition_size_profiles(toolchain, record, abi=None):
             raise ValueError("ABI composition profile differs from the lock: " + name)
     if abi is not None:
         expected = profiles["ncnn_layer_profile"]
-        mixed = expected == "rife46-arm64"
-        if mixed:
+        mixed = expected in ("rife46-arm64", "rife422lite-arm64")
+        if expected == "rife46-arm64":
             expected = "rife46" if abi == "arm64-v8a" else "full"
+        elif expected == "rife422lite-arm64":
+            expected = "rife422lite" if abi == "arm64-v8a" else "full"
         if mixed or "ncnn_effective_layer_profile" in record:
             if record.get("ncnn_effective_layer_profile") != expected:
                 raise ValueError("ABI composition profile differs from the lock: ncnn_effective_layer_profile")

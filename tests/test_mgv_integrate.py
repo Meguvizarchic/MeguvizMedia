@@ -130,6 +130,35 @@ class InspectTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ncnn_layer_profile"):
             inspector.inspect(path)
 
+    def test_rife422lite_and_arm64_only_layer_profiles(self):
+        root, path, manifest, _, _ = fixture("rife422lite-arm64-layers")
+        lock = json.loads((root / "composition-lock.json").read_bytes())
+        profiles = {"ncnn_layer_profile": "rife422lite-arm64", "android_packed_relocations": "ON"}
+        lock["toolchain"] = profiles
+        lock_bytes = json.dumps(lock).encode()
+        (root / "composition-lock.json").write_bytes(lock_bytes)
+        manifest["composition_lock"].update(sha256=digest(lock_bytes), size_bytes=len(lock_bytes))
+        for item in manifest["abis"]:
+            item.update(profiles, ncnn_effective_layer_profile="rife422lite" if item["abi"] == "arm64-v8a" else "full")
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        self.assertEqual(inspector.inspect(path)["result"], "PASS")
+        arm64 = next(item for item in manifest["abis"] if item["abi"] == "arm64-v8a")
+        arm64["ncnn_effective_layer_profile"] = "rife46"
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "ncnn_effective_layer_profile"):
+            inspector.inspect(path)
+        root2, path2, manifest2, _, _ = fixture("rife422lite-all-layers")
+        lock2 = json.loads((root2 / "composition-lock.json").read_bytes())
+        profiles2 = {"ncnn_layer_profile": "rife422lite", "android_packed_relocations": "ON"}
+        lock2["toolchain"] = profiles2
+        lock2_bytes = json.dumps(lock2).encode()
+        (root2 / "composition-lock.json").write_bytes(lock2_bytes)
+        manifest2["composition_lock"].update(sha256=digest(lock2_bytes), size_bytes=len(lock2_bytes))
+        for item in manifest2["abis"]:
+            item.update(profiles2, ncnn_effective_layer_profile="rife422lite")
+        path2.write_text(json.dumps(manifest2), encoding="utf-8")
+        self.assertEqual(inspector.inspect(path2)["result"], "PASS")
+
     def test_declared_shared_plan_profile_matches_both_abis(self):
         root, path, manifest, _, _ = fixture("shared-plan-mismatch")
         lock = json.loads((root / "composition-lock.json").read_bytes())
@@ -341,6 +370,12 @@ class SourceLockTests(unittest.TestCase):
         new["ncnn_layer_profile"] = "rife46-arm64"
         self.assertEqual(inspector.composition_size_arguments(builder, new),
                          ["--ncnn-layer-profile", "rife46-arm64", "--packed-relocations", "on"])
+        new["ncnn_layer_profile"] = "rife422lite"
+        self.assertEqual(inspector.composition_size_arguments(builder, new),
+                         ["--ncnn-layer-profile", "rife422lite", "--packed-relocations", "on"])
+        new["ncnn_layer_profile"] = "rife422lite-arm64"
+        self.assertEqual(inspector.composition_size_arguments(builder, new),
+                         ["--ncnn-layer-profile", "rife422lite-arm64", "--packed-relocations", "on"])
         with patch.object(inspector.subprocess, "run") as run:
             run.return_value.returncode = 0
             run.return_value.stdout = b"--ncnn-layer-profile {full,rife46} --packed-relocations {on,off}"
