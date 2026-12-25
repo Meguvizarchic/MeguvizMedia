@@ -776,7 +776,7 @@ struct QcomMotion {
             std::fprintf(stderr, "QCOM timestamp readback failed: %d\n", int(status));
             return;
         }
-        const uint64_t mask = timestampBits == 64 ? UINT64_MAX : ((1ULL << timestampBits) - 1);
+        const uint64_t mask = timestampBits >= 64 ? UINT64_MAX : ((1ULL << timestampBits) - 1);
         auto delta = [mask, this](uint64_t a, uint64_t b) {
             return static_cast<uint64_t>(double((b - a) & mask) * timestampPeriod);
         };
@@ -841,7 +841,8 @@ struct QcomMotion {
             uint64_t polls = 0;
             for (;;) {
                 ++polls;
-                if (vkGetFenceStatus(device, fence) == VK_SUCCESS) {
+                const VkResult status = vkGetFenceStatus(device, fence);
+                if (status == VK_SUCCESS) {
                     auto observed = Clock::now();
                     spinBudgetNs = budget;
                     waitSpunNs = nanoseconds(spinBegin, observed);
@@ -849,6 +850,8 @@ struct QcomMotion {
                     waitPolls = polls;
                     return observed;
                 }
+                if (status != VK_NOT_READY)
+                    checked(status, "vkGetFenceStatus");
                 if (Clock::now() >= deadline) break;
             }
             spinBudgetNs = budget;
@@ -930,10 +933,12 @@ struct QcomMotion {
             submit.waitSemaphoreCount = 2;
             submit.pWaitSemaphores = ahb->semaphores.data();
             submit.pWaitDstStageMask = waitStages;
-            ahbSubmissionUnknown = true;
         }
         auto queued = Clock::now();
-        checked(vkQueueSubmit(queue, 1, &submit, fence), "vkQueueSubmit");
+        const VkResult submitResult = vkQueueSubmit(queue, 1, &submit, fence);
+        if (inputs && (submitResult == VK_SUCCESS || submitResult == VK_ERROR_DEVICE_LOST))
+            ahbSubmissionUnknown = true;
+        checked(submitResult, "vkQueueSubmit");
         auto retired = awaitRetire();
         if (inputs) ahbSubmissionUnknown = false;
         lastRetired = retired;

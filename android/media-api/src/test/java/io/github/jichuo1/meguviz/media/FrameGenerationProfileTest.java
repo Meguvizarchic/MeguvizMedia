@@ -248,4 +248,29 @@ public class FrameGenerationProfileTest {
         assertSame(tiedFinerHost, p.selectRifeForLowestLatency(tiedFinerGpu, tiedFinerHost));
         assertNull(p.selectRifeForLowestLatency((FrameGenerationProfile.Qualification[]) null));
     }
+
+    @Test public void rejectsUnspecifiedOrNegativeColorMetadataForRife() {
+        for (int[] color : new int[][]{{0, 1}, {1, 0}, {0, 0}, {-1, 1}, {1, -1}}) {
+            FrameGenerationProfile bad = new FrameGenerationProfile(1280, 720, color[0], color[1], true, 33, 16, 24);
+            assertNull(bad.select(bad.qualify(RIFE, 12), null));
+            assertNull(bad.selectRife(bad.qualifyRife(AHB_HOST_WAIT, 4, 12)));
+            assertNull(bad.selectRifeForLowestLatency(bad.qualifyRife(AHB_HOST_WAIT, 8, 12)));
+        }
+    }
+
+    @Test public void deadlineHelpersRejectMinValueSentinelAndSupportWraparound() {
+        FrameGenerationProfile p = profile(1280, 720);
+        FrameGenerationProfile.Qualification q = p.qualify(RIFE, 20_000_000L);
+        assertFalse(q.fits(1_000_000_000L, Long.MIN_VALUE));
+        assertTrue(q.fits(1_000_000_000L, 1_020_000_000L));
+        assertFalse(q.fits(1_000_000_000L, 1_019_999_999L));
+        assertTrue(q.fits(Long.MAX_VALUE - 1_000_000L, Long.MIN_VALUE + 20_000_000L));
+        assertFalse(q.fits(Long.MAX_VALUE - 1_000_000L, Long.MIN_VALUE + 18_000_000L));
+
+        assertTrue(GlesMotionWarp.deadlinePassed(1_000_000_000L, Long.MIN_VALUE));
+        assertTrue(GlesMotionWarp.deadlinePassed(1_000_000_000L, 1_000_000_000L));
+        assertFalse(GlesMotionWarp.deadlinePassed(1_000_000_000L, 1_000_000_001L));
+        assertFalse(GlesMotionWarp.deadlinePassed(Long.MAX_VALUE - 1_000_000L, Long.MIN_VALUE + 15_000_000L));
+        assertTrue(GlesMotionWarp.deadlinePassed(Long.MIN_VALUE + 15_000_000L, Long.MAX_VALUE - 1_000_000L));
+    }
 }

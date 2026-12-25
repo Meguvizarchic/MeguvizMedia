@@ -160,7 +160,7 @@ public final class FrameGenerationProfile {
                 || displayPeriodNs >= sourcePeriodNs || outputWidth > 8192 || outputHeight > 8192) {
             return false;
         }
-        if (backend == Backend.RIFE) return width <= 8192 && height <= 8192;
+        if (backend == Backend.RIFE) return primaries > 0 && matrix > 0 && width <= 8192 && height <= 8192;
         // The compact luma shader and renderer have only been qualified for BT.709 SDR.
         return primaries == 1 && matrix == 1 && width <= 4096 && height <= 4096
             && (long) width * height <= 4096L * 2160L;
@@ -188,7 +188,9 @@ public final class FrameGenerationProfile {
         }
 
         boolean fits(long nowNs, long deadlineNs) {
-            return deadlineNs - nowNs >= pairToDrawP95Ns;
+            long remaining = deadlineNs - nowNs;
+            if (nowNs >= 0 && deadlineNs < 0 && remaining > (1L << 61)) return false;
+            return remaining >= pairToDrawP95Ns;
         }
     }
 }

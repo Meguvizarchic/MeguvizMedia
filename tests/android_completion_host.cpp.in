@@ -108,5 +108,27 @@ int main(){
     run_case(MGC_SUCCESS,false,false,false,false,MGC_SUCCESS,true,true);
     run_case(MGC_DEVICE_LOST,true,true,true,false,MGC_BUSY,false,true);
     run_case(MGC_DEVICE_LOST,false,false,false,true,MGC_CANCELLED,true,true);
-    std::puts("PASS: production callback and poll with controlled host stubs");
+    {
+        // Unbound async sessions (thread_token == 0) retiring in background must report busy,
+        // not wrong-thread MGC_INCOMPATIBLE_DOMAIN.
+        auto unbound=std::make_shared<Session>();
+        unbound->async=true;unbound->thread={};unbound->thread_token=0;
+        unbound->async_stage.store(ASYNC_CANCELLED,std::memory_order_release);
+        const jlong unbound_id=91;{std::lock_guard<std::mutex> lock(mutex);sessions.emplace(unbound_id,unbound);}
+        bool busy=false;
+        assert(acquire_close(unbound_id,busy)==nullptr&&busy==true);
+        assert(unbound->async_stage.load()==ASYNC_CANCELLED);
+        {std::lock_guard<std::mutex> lock(mutex);sessions.erase(unbound_id);}
+
+        // Bound async session owned by a different thread must still report busy=false (wrong thread).
+        auto foreign=std::make_shared<Session>();
+        foreign->async=true;foreign->thread_token=mgm_thread_token()+1;
+        foreign->async_stage.store(ASYNC_FAILED,std::memory_order_release);
+        const jlong foreign_id=92;{std::lock_guard<std::mutex> lock(mutex);sessions.emplace(foreign_id,foreign);}
+        busy=false;
+        assert(acquire_close(foreign_id,busy)==nullptr&&busy==false);
+        assert(foreign->async_stage.load()==ASYNC_FAILED);
+        {std::lock_guard<std::mutex> lock(mutex);sessions.erase(foreign_id);}
+    }
+    std::puts("PASS: production callback, acquire_close, and poll with controlled host stubs");
 }

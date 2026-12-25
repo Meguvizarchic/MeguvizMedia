@@ -242,7 +242,7 @@ public final class AndroidMediaSession implements AutoCloseable {
         }
         /** Nonblocking request; BUSY or CANCELLED does not mean physical retirement. */
         public int cancel(){
-            for(;;){int old=state.get();if(old==COMMITTED)return -7;if(old==CANCELLED||old==FAILED)break;
+            for(;;){int old=state.get();if(old==COMMITTED)return -7;if(old==COMMITTING||old==CANCELLED||old==FAILED)break;
                 if(state.compareAndSet(old,CANCELLED))break;}
             int status;
             try{status=receiptId==0?0:MediaNative.androidAsyncCancel(receiptId);}catch(RuntimeException|LinkageError|OutOfMemoryError failure){status=-14;}
@@ -554,6 +554,7 @@ public final class AndroidMediaSession implements AutoCloseable {
             throw new IllegalArgumentException("Missing or stale frame");
         return frame.id;
     }
+    boolean isNativeCloseCompleted() { return nativeCloseCompleted; }
     @Override public void close() {
         if (Thread.currentThread() != owner) throw new IllegalStateException("Use the creating GL worker");
         if (handle == 0) throw new IllegalStateException("Session is closed");

@@ -108,6 +108,7 @@ std::shared_ptr<Session> acquire_close(jlong id,bool& busy){std::unique_lock<std
     if(s->async){int stage=s->async_stage.load(std::memory_order_acquire);
         for(;;){if(stage==ASYNC_CLOSING)break;
             if(stage==ASYNC_PLANNING||stage==ASYNC_GL_BEGIN||stage==ASYNC_IMPORTING||stage==ASYNC_COMMITTING){busy=true;return nullptr;}
+            if(!s->thread_token){busy=true;return nullptr;}
             const int previous=stage;if(s->async_stage.compare_exchange_weak(stage,ASYNC_CLOSING,std::memory_order_acq_rel)){claimed=previous;break;}}}
     if(!s->thread_token||s->thread_token!=mgm_thread_token()||s->thread!=std::this_thread::get_id()){
         if(claimed>=0)s->async_stage.store(claimed,std::memory_order_release);return nullptr;}
@@ -605,7 +606,7 @@ extern "C" JNIEXPORT jlongArray JNICALL JNI(androidPollCompleted)(JNIEnv *env,jc
     }
 }
 extern "C" JNIEXPORT jint JNICALL JNI(androidCancel)(JNIEnv*,jclass,jlong id,jlong job){auto s=acquire(id,true);if(!s)return MGC_INVALID_ARGUMENT;{std::lock_guard<std::mutex> lock(s->completion_mutex);auto i=s->jobs.find(job);if(i==s->jobs.end())return MGC_SUCCESS;i->second.cancelled=true;}return s->effect?s->api.cancel(s->effect,job):MGC_INVALID_ARGUMENT;}
-extern "C" JNIEXPORT jint JNICALL JNI(androidDraw)(JNIEnv*,jclass,jlong id,jlong f,jint width,jint height){auto s=acquire(id);if(!s)return MGC_INVALID_ARGUMENT;if(s->retirement_backpressure.load())return MGC_BACKPRESSURE;return mgm_android_draw(s->platform,frame(*s,f),width,height);}
+extern "C" JNIEXPORT jint JNICALL JNI(androidDraw)(JNIEnv*,jclass,jlong id,jlong f,jint width,jint height){auto s=acquire(id);if(!s||width<=0||height<=0)return MGC_INVALID_ARGUMENT;if(s->retirement_backpressure.load())return MGC_BACKPRESSURE;return mgm_android_draw(s->platform,frame(*s,f),uint32_t(width),uint32_t(height));}
 extern "C" JNIEXPORT jint JNICALL JNI(androidPoll)(JNIEnv*,jclass,jlong id,jlong timeout){auto s=acquire(id,true);if(!s||timeout<0)return MGC_INVALID_ARGUMENT;if(!s->platform)return s->closing.load()?MGC_SUCCESS:MGC_INTERNAL_ERROR;retry_frame_releases(*s);const auto status=mgm_android_poll(s->platform,uint64_t(timeout));if(status==MGC_DEVICE_LOST)s->device_lost=true;return status==MGC_SUCCESS&&s->retirement_backpressure.load()?MGC_BUSY:status;}
 extern "C" JNIEXPORT jint JNICALL JNI(androidDeviceLossStatus)(JNIEnv*,jclass,jlong id){auto s=acquire(id,true);return s?session_device_loss(*s):MGC_INVALID_ARGUMENT;}
 extern "C" JNIEXPORT jlongArray JNICALL JNI(androidDeviceState)(JNIEnv* env,jclass,jlong id){

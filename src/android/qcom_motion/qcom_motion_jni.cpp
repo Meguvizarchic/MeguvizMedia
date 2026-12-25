@@ -9,6 +9,7 @@
 #include "qcom_motion.h"
 #include "qcom_candidate_projection.h"
 
+#include <atomic>
 #include <cstdint>
 #include <jni.h>
 
@@ -17,22 +18,53 @@ constexpr jlong pixels = QCOM_MOTION_WIDTH * QCOM_MOTION_HEIGHT;
 constexpr jlong cells = QCOM_MOTION_GRID_WIDTH * QCOM_MOTION_GRID_HEIGHT;
 constexpr jlong candidateBytes = cells * 2 * QCOM_MOTION_CANDIDATE_COUNT * 4 * sizeof(float);
 
-void *direct(JNIEnv *env, jobject buffer, jlong bytes)
+jmethodID bufferIsReadOnlyMethod(JNIEnv *env)
+{
+    static std::atomic<jmethodID> cached{nullptr};
+    jmethodID method = cached.load(std::memory_order_acquire);
+    if (method) return method;
+    jclass cls = env->FindClass("java/nio/Buffer");
+    if (!cls || env->ExceptionCheck()) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        if (cls) env->DeleteLocalRef(cls);
+        return nullptr;
+    }
+    method = env->GetMethodID(cls, "isReadOnly", "()Z");
+    env->DeleteLocalRef(cls);
+    if (!method || env->ExceptionCheck()) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return nullptr;
+    }
+    cached.store(method, std::memory_order_release);
+    return method;
+}
+
+void *direct(JNIEnv *env, jobject buffer, jlong bytes, bool writable = false)
 {
     if (!buffer || env->GetDirectBufferCapacity(buffer) < bytes)
         return nullptr;
-    return env->GetDirectBufferAddress(buffer);
+    void *address = env->GetDirectBufferAddress(buffer);
+    if (!address) return nullptr;
+    if (writable) {
+        jmethodID method = bufferIsReadOnlyMethod(env);
+        bool readOnly = !method || env->CallBooleanMethod(buffer, method);
+        if (env->ExceptionCheck() || readOnly) {
+            if (env->ExceptionCheck()) env->ExceptionClear();
+            return nullptr;
+        }
+    }
+    return address;
 }
 
-float *directFloats(JNIEnv *env, jobject buffer, jlong bytes)
+float *directFloats(JNIEnv *env, jobject buffer, jlong bytes, bool writable = false)
 {
-    auto *result = static_cast<float *>(direct(env, buffer, bytes));
+    auto *result = static_cast<float *>(direct(env, buffer, bytes, writable));
     return reinterpret_cast<uintptr_t>(result) % alignof(float) == 0 ? result : nullptr;
 }
 
-uint8_t *directBytes(JNIEnv *env, jobject buffer, jlong bytes)
+uint8_t *directBytes(JNIEnv *env, jobject buffer, jlong bytes, bool writable = false)
 {
-    return static_cast<uint8_t *>(direct(env, buffer, bytes));
+    return static_cast<uint8_t *>(direct(env, buffer, bytes, writable));
 }
 }
 
@@ -48,8 +80,8 @@ Java_io_github_jichuo1_meguviz_media_QcomMotionNative_estimate(JNIEnv *env, jcla
 {
     auto *previousBytes = static_cast<const uint8_t *>(direct(env, previous, pixels));
     auto *currentBytes = static_cast<const uint8_t *>(direct(env, current, pixels));
-    auto *vectorBytes = static_cast<float *>(direct(env, vectors, cells * 4 * sizeof(float)));
-    auto *confidenceBytes = static_cast<float *>(direct(env, confidence, cells * 2 * sizeof(float)));
+    auto *vectorBytes = static_cast<float *>(direct(env, vectors, cells * 4 * sizeof(float), true));
+    auto *confidenceBytes = static_cast<float *>(direct(env, confidence, cells * 2 * sizeof(float), true));
     if ((confidence && !confidenceBytes) ||
         (vectorBytes && reinterpret_cast<uintptr_t>(vectorBytes) % alignof(float)) ||
         (confidenceBytes && reinterpret_cast<uintptr_t>(confidenceBytes) % alignof(float)))
@@ -71,9 +103,9 @@ Java_io_github_jichuo1_meguviz_media_QcomMotionNative_estimateCandidates(
 {
     const auto *previousBytes = static_cast<const uint8_t *>(direct(env, previous, pixels));
     const auto *currentBytes = static_cast<const uint8_t *>(direct(env, current, pixels));
-    auto *vectorBytes = directFloats(env, vectors, cells * 4 * sizeof(float));
-    auto *confidenceBytes = directFloats(env, confidence, cells * 2 * sizeof(float));
-    auto *candidateOutput = directFloats(env, candidates, candidateBytes);
+    auto *vectorBytes = directFloats(env, vectors, cells * 4 * sizeof(float), true);
+    auto *confidenceBytes = directFloats(env, confidence, cells * 2 * sizeof(float), true);
+    auto *candidateOutput = directFloats(env, candidates, candidateBytes, true);
     if (confidence && !confidenceBytes)
         return -1;
     return qcom_motion_estimate_candidates(reinterpret_cast<QcomMotion *>(handle), previousBytes,
@@ -87,12 +119,12 @@ Java_io_github_jichuo1_meguviz_media_QcomMotionNative_estimateExtended(
 {
     const auto *previousBytes = static_cast<const uint8_t *>(direct(env, previous, pixels));
     const auto *currentBytes = static_cast<const uint8_t *>(direct(env, current, pixels));
-    auto *vectorBytes = directFloats(env, vectors, cells * 4 * sizeof(float));
-    auto *confidenceBytes = directFloats(env, confidence, cells * 2 * sizeof(float));
-    auto *candidateOutput = candidates ? directFloats(env, candidates, candidateBytes) : nullptr;
-    auto *maskOutput = staticMask ? directBytes(env, staticMask, QCOM_MOTION_STATIC_BYTES) : nullptr;
+    auto *vectorBytes = directFloats(env, vectors, cells * 4 * sizeof(float), true);
+    auto *confidenceBytes = directFloats(env, confidence, cells * 2 * sizeof(float), true);
+    auto *candidateOutput = candidates ? directFloats(env, candidates, candidateBytes, true) : nullptr;
+    auto *maskOutput = staticMask ? directBytes(env, staticMask, QCOM_MOTION_STATIC_BYTES, true) : nullptr;
     auto *visibilityOutput = visibility
-        ? directFloats(env, visibility, QCOM_MOTION_VISIBILITY_FLOATS * sizeof(float)) : nullptr;
+        ? directFloats(env, visibility, QCOM_MOTION_VISIBILITY_FLOATS * sizeof(float), true) : nullptr;
     if ((confidence && !confidenceBytes) || (candidates && !candidateOutput) ||
         (staticMask && !maskOutput) || (visibility && !visibilityOutput))
         return -1;
@@ -147,5 +179,5 @@ Java_io_github_jichuo1_meguviz_media_QcomMotionNative_prepareCandidates(
     JNIEnv *env, jclass, jobject raw, jobject atlas)
 {
     return qcom_prepare_candidates(directFloats(env, raw, QCOM_ATLAS_RAW_FLOATS * sizeof(float)),
-                                   directFloats(env, atlas, QCOM_ATLAS_FLOATS * sizeof(float)));
+                                   directFloats(env, atlas, QCOM_ATLAS_FLOATS * sizeof(float), true));
 }
