@@ -42,6 +42,9 @@ public final class MediaRuntime {
 
     /** The host validates artifact size/hash/receipt before invoking this method. */
     public static synchronized void loadValidatedAbsolutePath(String library) throws IOException {
+        if (library == null || library.isEmpty() || library.indexOf('\0') >= 0) {
+            throw new IOException("Expected an existing canonical native library path");
+        }
         File file = new File(library);
         if (!file.isAbsolute() || !file.getCanonicalPath().equals(library) || !file.isFile()) {
             throw new IOException("Expected an existing canonical native library path");
@@ -58,7 +61,8 @@ public final class MediaRuntime {
     /** CPU/reference processing; call from a worker. Native output is a new array. */
     public static byte[] identityRgb(byte[] rgb, int width, int height, int stride) {
         if (!attached) throw new IllegalStateException("Attach the validated native library first");
-        if (Looper.myLooper() == Looper.getMainLooper()) throw new IllegalStateException("Use a worker for frame processing");
+        Looper main = Looper.getMainLooper();
+        if (main != null && Looper.myLooper() == main) throw new IllegalStateException("Use a worker for frame processing");
         return MediaNative.identityRgb(rgb, width, height, stride);
     }
 }

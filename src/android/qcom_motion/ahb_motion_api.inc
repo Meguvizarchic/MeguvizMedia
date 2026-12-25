@@ -105,8 +105,10 @@ extern "C" int qcom_motion_ahb_test_pyramid(QcomMotion *motion, const uint8_t *p
         VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         submit.commandBufferCount = 1;
         submit.pCommandBuffers = &motion->command;
-        motion->ahbSubmissionUnknown = true;
-        checked(vkQueueSubmit(motion->queue, 1, &submit, motion->fence), "submit pyramid test");
+        const VkResult submitResult = vkQueueSubmit(motion->queue, 1, &submit, motion->fence);
+        if (submitResult == VK_SUCCESS || submitResult == VK_ERROR_DEVICE_LOST)
+            motion->ahbSubmissionUnknown = true;
+        checked(submitResult, "submit pyramid test");
         checked(vkWaitForFences(motion->device, 1, &motion->fence, VK_TRUE, 2000000000ULL), "await pyramid test");
         motion->ahbSubmissionUnknown = false;
         std::vector<uint8_t> expected(observed.size);

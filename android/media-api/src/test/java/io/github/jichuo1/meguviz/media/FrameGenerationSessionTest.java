@@ -8,6 +8,12 @@
 
 package io.github.jichuo1.meguviz.media;
 
+import java.io.IOException;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.Test;
 import static org.junit.Assert.*;
 
@@ -169,5 +175,50 @@ public class FrameGenerationSessionTest {
         assertEquals(FrameGenerationProfile.Backend.RIFE, rifeSession.backend());
         assertEquals(MediaNative.MODEL_RIFE_V4_22_LITE, rifeSession.modelId());
         rifeSession.close();
+    }
+
+    @Test public void rejectsMinValueDeadlineSentinelWithoutTouchingBackend() {
+        Object left = session.capture(1, null, 1, 0);
+        Object right = session.capture(1, null, 2, 33);
+        assertEquals(FrameGenerationSession.Decision.DEADLINE,
+            session.trySubmit(left, right, Long.MIN_VALUE).decision);
+        assertEquals(0, backend.submitted);
+        session.release(left);
+        session.release(right);
+        session.close();
+    }
+
+    @Test public void loadValidatedAbsolutePathRejectsNullEmptyNulAndSymlink() throws Exception {
+        assertThrows(IOException.class, () -> MediaRuntime.loadValidatedAbsolutePath(null));
+        assertThrows(IOException.class, () -> MediaRuntime.loadValidatedAbsolutePath(""));
+        assertThrows(IOException.class, () -> MediaRuntime.loadValidatedAbsolutePath("/tmp/bad\0lib.so"));
+        Path dir = Files.createTempDirectory("mgm-runtime-path-test");
+        try {
+            Path real = Files.createFile(dir.resolve("libfake.so"));
+            Path link = Files.createSymbolicLink(dir.resolve("liblink.so"), real);
+            assertThrows(IOException.class, () -> MediaRuntime.loadValidatedAbsolutePath(link.toAbsolutePath().toString()));
+        } finally {
+            Files.deleteIfExists(dir.resolve("liblink.so"));
+            Files.deleteIfExists(dir.resolve("libfake.so"));
+            Files.deleteIfExists(dir);
+        }
+    }
+
+    @Test public void preparationCancelDoesNotStealCommittingState() throws Exception {
+        Constructor<AndroidMediaSession.Preparation> ctor = AndroidMediaSession.Preparation.class.getDeclaredConstructor(
+            long.class, int.class, int.class, int.class, int.class, int.class, int.class, boolean.class, HostBridge.class);
+        ctor.setAccessible(true);
+        AndroidMediaSession.Preparation prep = ctor.newInstance(0L, 64, 64, 64, 64, 2,
+            AndroidMediaSession.AHB_HOST_WAIT, false, null);
+        Field stateField = AndroidMediaSession.Preparation.class.getDeclaredField("state");
+        stateField.setAccessible(true);
+        AtomicInteger state = (AtomicInteger) stateField.get(prep);
+        state.set(AndroidMediaSession.Preparation.COMMITTING);
+        assertEquals(0, prep.cancel());
+        assertEquals(AndroidMediaSession.Preparation.COMMITTING, prep.status());
+
+        state.set(AndroidMediaSession.Preparation.READY_TO_COMMIT);
+        assertEquals(0, prep.cancel());
+        assertEquals(AndroidMediaSession.Preparation.CANCELLED, prep.status());
     }
 }

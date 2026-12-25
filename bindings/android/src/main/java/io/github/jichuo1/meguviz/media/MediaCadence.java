@@ -28,7 +28,7 @@ public final class MediaCadence implements AutoCloseable {
     public MediaCadence(int targetFps) { this(targetFps, 12, false); }
     public MediaCadence(int targetFps, int minSamples, boolean interpolationRequired) {
         if (!MediaRuntime.isAttached()) throw new IllegalStateException("Attach the explicit native library first");
-        if (targetFps <= 0 || minSamples < 0) throw new IllegalArgumentException("Invalid cadence configuration");
+        if (targetFps <= 0 || minSamples < 0 || minSamples > 31) throw new IllegalArgumentException("Invalid cadence configuration");
         long[] result = nCreate(targetFps, minSamples, interpolationRequired); check(result[0]); handle = result[1];
     }
     private static void check(long status) { if (status != 0) throw new IllegalStateException("Media cadence status " + status); }

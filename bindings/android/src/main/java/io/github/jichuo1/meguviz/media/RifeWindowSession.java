@@ -69,9 +69,11 @@ final class RifeWindowSession implements WindowBackend {
     @Override public void release(Object frame) { ((AndroidMediaSession.Frame) frame).close(); }
 
     @Override public void close() {
-        session.poll(0);
-        AndroidMediaSession.Completed result = session.pollCompleted();
-        if (result != null && result.frame != null) result.frame.close();
+        if (!session.isNativeCloseCompleted()) {
+            session.poll(0);
+            AndroidMediaSession.Completed result = session.pollCompleted();
+            if (result != null && result.frame != null) result.frame.close();
+        }
         try {
             session.close();
         } catch (AndroidMediaSession.MediaException failure) {

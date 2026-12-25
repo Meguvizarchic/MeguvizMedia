@@ -55,8 +55,8 @@ MgcStatus mgm_admission_reserve(MgmAdmission *p,int64_t now,int64_t deadline,Mgm
     mgm_detail::write_desc(out,d,size);return d.status;
 }
 MgcStatus mgm_admission_retire(MgmAdmission *p,uint64_t joint,uint32_t success){
-    if(!p||success>1||joint>60000000000ULL)return MGC_INVALID_ARGUMENT;
+    if(!p||success>1)return MGC_INVALID_ARGUMENT;
     std::lock_guard<std::mutex> lock(p->mutex);if(!p->in_flight)return MGC_INVALID_ARGUMENT;--p->in_flight;
-    if(success&&joint){p->samples[p->next]=joint;p->next=(p->next+1)%p->config.sample_window;p->count=std::min(p->count+1,p->config.sample_window);p->cost_dirty=true;}return MGC_SUCCESS;
+    if(success&&joint&&joint<=60000000000ULL){p->samples[p->next]=joint;p->next=(p->next+1)%p->config.sample_window;p->count=std::min(p->count+1,p->config.sample_window);p->cost_dirty=true;}return MGC_SUCCESS;
 }
 }

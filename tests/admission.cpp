@@ -24,6 +24,14 @@ int main(){
     REQUIRE(mgm_admission_reserve(p,100,147,&d)==MGC_ACCEPTED);
     REQUIRE(mgm_admission_retire(p,44,1)==MGC_SUCCESS);
     REQUIRE(mgm_admission_retire(p,1,1)==MGC_INVALID_ARGUMENT);
+    // Durations exceeding 60s must still release the in-flight slot without poisoning the distribution.
+    REQUIRE(mgm_admission_reserve(p,100,200,&d)==MGC_ACCEPTED);
+    REQUIRE(mgm_admission_retire(p,65000000000ULL,0)==MGC_SUCCESS);
+    REQUIRE(mgm_admission_reserve(p,100,147,&d)==MGC_ACCEPTED);
+    REQUIRE(mgm_admission_retire(p,65000000000ULL,1)==MGC_SUCCESS);
+    REQUIRE(mgm_admission_reserve(p,100,146,&d)==MGC_DEADLINE_REJECTED);
+    REQUIRE(mgm_admission_reserve(p,100,147,&d)==MGC_ACCEPTED);
+    REQUIRE(mgm_admission_retire(p,44,1)==MGC_SUCCESS);
     mgm_admission_release(p);
     return 0;
 }

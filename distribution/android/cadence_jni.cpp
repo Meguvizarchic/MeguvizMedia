@@ -31,7 +31,7 @@ jlongArray values(JNIEnv* env,std::initializer_list<jlong> source){auto result=e
 #define GRID(name) Java_io_github_jichuo1_meguviz_media_MediaVsyncGrid_##name
 #define METER(name) Java_io_github_jichuo1_meguviz_media_MediaVsyncMeter_##name
 extern "C" JNIEXPORT jlongArray JNICALL CADENCE(nCreate)(JNIEnv* env,jclass,jint fps,jint minimum,jboolean required){
-    if(fps<=0||minimum<0)return values(env,{MGC_INVALID_ARGUMENT,0});
+    if(fps<=0||minimum<0||minimum>31)return values(env,{MGC_INVALID_ARGUMENT,0});
     try{auto p=std::make_shared<Cadence>();MgmCadenceConfig c{};c.header=MGC_HEADER_INIT(MgmCadenceConfig);c.target_fps=uint32_t(fps);c.min_samples=uint32_t(minimum);c.interpolation_required=required==JNI_TRUE;
         auto status=mgm_cadence_create(&c,&p->core);if(status)return values(env,{status,0});jlong handle=0;status=save(cadences,p,handle);if(status)return values(env,{status,0});
         auto result=values(env,{MGC_SUCCESS,handle});if(!result)release(cadences,handle);return result;}catch(...){return values(env,{MGC_OUT_OF_MEMORY,0});}

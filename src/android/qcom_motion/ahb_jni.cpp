@@ -13,6 +13,8 @@
 #include <GLES3/gl3.h>
 #include <GLES2/gl2ext.h>
 #include <algorithm>
+#include <atomic>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <jni.h>
@@ -134,11 +136,45 @@ struct GlSlot {
     }
 };
 
-float *direct(JNIEnv *env, jobject buffer, jlong bytes)
+jmethodID bufferIsReadOnlyMethod(JNIEnv *env)
+{
+    static std::atomic<jmethodID> cached{nullptr};
+    jmethodID method = cached.load(std::memory_order_acquire);
+    if (method) return method;
+    jclass cls = env->FindClass("java/nio/Buffer");
+    if (!cls || env->ExceptionCheck()) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        if (cls) env->DeleteLocalRef(cls);
+        return nullptr;
+    }
+    method = env->GetMethodID(cls, "isReadOnly", "()Z");
+    env->DeleteLocalRef(cls);
+    if (!method || env->ExceptionCheck()) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return nullptr;
+    }
+    cached.store(method, std::memory_order_release);
+    return method;
+}
+
+void *directWritable(JNIEnv *env, jobject buffer, jlong bytes)
 {
     if (!buffer || env->GetDirectBufferCapacity(buffer) < bytes) return nullptr;
-    auto *out = env->GetDirectBufferAddress(buffer);
-    return reinterpret_cast<uintptr_t>(out) % alignof(float) == 0 ? static_cast<float *>(out) : nullptr;
+    void *out = env->GetDirectBufferAddress(buffer);
+    if (!out) return nullptr;
+    jmethodID method = bufferIsReadOnlyMethod(env);
+    bool readOnly = !method || env->CallBooleanMethod(buffer, method);
+    if (env->ExceptionCheck() || readOnly) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return nullptr;
+    }
+    return out;
+}
+
+float *direct(JNIEnv *env, jobject buffer, jlong bytes)
+{
+    void *out = directWritable(env, buffer, bytes);
+    return out && reinterpret_cast<uintptr_t>(out) % alignof(float) == 0 ? static_cast<float *>(out) : nullptr;
 }
 
 /* One byte per cell: the static classification has no alignment requirement, but
@@ -146,8 +182,7 @@ float *direct(JNIEnv *env, jobject buffer, jlong bytes)
  * the float outputs. */
 uint8_t *directBytes(JNIEnv *env, jobject buffer, jlong bytes)
 {
-    if (!buffer || env->GetDirectBufferCapacity(buffer) < bytes) return nullptr;
-    return static_cast<uint8_t *>(env->GetDirectBufferAddress(buffer));
+    return static_cast<uint8_t *>(directWritable(env, buffer, bytes));
 }
 
 QcomMotion *motion(jlong pointer) { return reinterpret_cast<QcomMotion *>(pointer); }
@@ -210,7 +245,7 @@ extern "C" JNIEXPORT jint JNICALL QCOMJNI(lumaFenceStatus)(JNIEnv *, jclass, jin
     if (fd < 0) return -1;
     pollfd ready{fd, POLLIN, 0};
     const int status = poll(&ready, 1, 0);
-    if (status == 0) return 0;
+    if (status == 0 || (status < 0 && errno == EINTR)) return 0;
     return status == 1 && ready.revents == POLLIN ? 1 : -1;
 }
 

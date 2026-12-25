@@ -93,7 +93,7 @@ public:
         if(status!=MGC_SUCCESS || report_.preexisting_count){
             // The errors belong to the caller, not to a newly executed bridge
             // command. Reject rather than attribute or silently discard them.
-            return MGC_INTERNAL_ERROR;
+            return status==MGC_OUT_OF_MEMORY?status:MGC_INTERNAL_ERROR;
         }
         GLint64 draw_fbo=-1,read_fbo=-1,program=-1,vao=-1,pack_buf=0,unpack_buf=0;
         glGetInteger64v(GL_DRAW_FRAMEBUFFER_BINDING,&draw_fbo);
@@ -433,7 +433,7 @@ struct MgmAndroidSession {
         if(r.image!=EGL_NO_IMAGE_KHR){if(!destroy_image(display,r.image)){r.cleanup_uncertain=gl_cleanup_uncertain=true;return MGC_INTERNAL_ERROR;}r.image=EGL_NO_IMAGE_KHR;}
         return MGC_SUCCESS;
     }
-    MgcStatus image(AHardwareBuffer *buffer,EGLImageKHR &out,GLuint &texture,bool retain_on_error=false){const EGLint attributes[]={EGL_IMAGE_PRESERVED_KHR,EGL_TRUE,EGL_NONE};out=create_image(display,EGL_NO_CONTEXT,EGL_NATIVE_BUFFER_ANDROID,client(buffer),attributes);if(out==EGL_NO_IMAGE_KHR)return MGC_UNSUPPORTED_CAPABILITY;glGenTextures(1,&texture);glBindTexture(GL_TEXTURE_2D,texture);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);target_image(GL_TEXTURE_2D,out);const auto error=glGetError();if(error!=GL_NO_ERROR){if(retain_on_error||error==GL_OUT_OF_MEMORY||error==kGlContextLost){gl_cleanup_uncertain=true;return error==GL_OUT_OF_MEMORY?MGC_OUT_OF_MEMORY:MGC_INTERNAL_ERROR;}return MGC_UNSUPPORTED_CAPABILITY;}return MGC_SUCCESS;}
+    MgcStatus image(AHardwareBuffer *buffer,EGLImageKHR &out,GLuint &texture,bool retain_on_error=false){const EGLint attributes[]={EGL_IMAGE_PRESERVED_KHR,EGL_TRUE,EGL_NONE};out=create_image(display,EGL_NO_CONTEXT,EGL_NATIVE_BUFFER_ANDROID,client(buffer),attributes);if(out==EGL_NO_IMAGE_KHR)return MGC_UNSUPPORTED_CAPABILITY;glGenTextures(1,&texture);glBindTexture(GL_TEXTURE_2D,texture);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);target_image(GL_TEXTURE_2D,out);bool saw_error=false,saw_oom=false,saw_lost=false,overflow=true;for(unsigned i=0;i<CheckedGlStateReport::max_errors;++i){const auto error=glGetError();if(error==GL_NO_ERROR){overflow=false;break;}saw_error=true;if(error==GL_OUT_OF_MEMORY)saw_oom=true;if(error==kGlContextLost)saw_lost=true;}if(saw_error){if(retain_on_error||saw_oom||saw_lost||overflow){gl_cleanup_uncertain=true;return saw_oom?MGC_OUT_OF_MEMORY:MGC_INTERNAL_ERROR;}return MGC_UNSUPPORTED_CAPABILITY;}return MGC_SUCCESS;}
     MgcStatus allocate(Slot &s){AHardwareBuffer_Desc d{};d.width=desc.width;d.height=desc.height;d.layers=1;d.format=AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;d.usage=AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE|AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT;
         // Partial GL/EGL objects stay attached to the session. In particular,
         // never release the backing AHB after an unverified image deletion.
@@ -788,7 +788,8 @@ MgcStatus mgm_android_probe(MgmAndroidSession *s,MgmAndroidProbe *out){
     // the domain, GL commands and any exported fence have all retired.
     if(s->probe_attempted)return MGC_BUSY;s->probe_attempted=true;
     GlState state(&s->gl_cleanup_uncertain);if(s->gl_cleanup_uncertain)return MGC_INTERNAL_ERROR;Slot &temporary=s->probe_slot;status=s->allocate(temporary);p.egl_renderable=p.egl_sampleable=status;AHardwareBuffer_Desc d{};
-    if(!status){AHardwareBuffer_describe(temporary.buffer,&d);p.actual_width=d.width;p.actual_height=d.height;p.actual_stride=d.stride;p.actual_format=d.format;p.actual_usage=d.usage;MgcAndroidImportDesc imp{};imp.header=MGC_HEADER_INIT(MgcAndroidImportDesc);imp.buffer=temporary.buffer;imp.acquire_fence_fd=-1;imp.content_id=next_content.fetch_add(1);imp.access=MGC_ACCESS_READ;imp.sync_mode=s->desc.path==MGM_ANDROID_AHB_GPU_SYNC?MGC_ANDROID_GPU_SYNC_FD:MGC_ANDROID_HOST_WAIT_COMPAT;MgcLease *lease=nullptr;status=mgc_android_import(s->desc.domain,&imp,&lease);p.vulkan_sampleable=status;int32_t fd=-1;if(!status){status=mgc_android_release_to_external(lease,&fd);if(fd>=0)close(fd);if(!status){status=mgc_android_set_acquire_fence(lease,-1);if(status){s->unused_reservations.push_back(lease);lease=nullptr;}}mgc_lease_release(lease);}p.vulkan_storage=MGC_UNSUPPORTED_CAPABILITY;MgcAndroidAllocateDesc alloc{};alloc.header=MGC_HEADER_INIT(MgcAndroidAllocateDesc);alloc.width=d.width;alloc.height=d.height;alloc.content_id=next_content.fetch_add(1);alloc.access=MGC_ACCESS_WRITE;alloc.sync_mode=imp.sync_mode;lease=nullptr;auto storage=mgc_android_allocate(s->desc.domain,&alloc,&lease);p.vulkan_storage=storage;if(!storage){int32_t release=-1;storage=mgc_android_release_to_external(lease,&release);if(release>=0)close(release);if(!storage){storage=mgc_android_set_acquire_fence(lease,-1);if(storage){s->unused_reservations.push_back(lease);lease=nullptr;}}mgc_lease_release(lease);p.vulkan_storage=storage;}if(!status)status=storage;}
+    auto wait_probe_fd=[](int32_t& fd)->MgcStatus{if(fd<0)return MGC_SUCCESS;pollfd pfd{fd,POLLIN,0};int ready=-1;do{ready=::poll(&pfd,1,2000);}while(ready<0&&errno==EINTR);if(ready==0)return MGC_TIMEOUT;if(ready<0||!(pfd.revents&POLLIN)||(pfd.revents&(POLLERR|POLLNVAL)))return MGC_INTERNAL_ERROR;close(fd);fd=-1;return MGC_SUCCESS;};
+    if(!status){AHardwareBuffer_describe(temporary.buffer,&d);p.actual_width=d.width;p.actual_height=d.height;p.actual_stride=d.stride;p.actual_format=d.format;p.actual_usage=d.usage;MgcAndroidImportDesc imp{};imp.header=MGC_HEADER_INIT(MgcAndroidImportDesc);imp.buffer=temporary.buffer;imp.acquire_fence_fd=-1;imp.content_id=next_content.fetch_add(1);imp.access=MGC_ACCESS_READ;imp.sync_mode=s->desc.path==MGM_ANDROID_AHB_GPU_SYNC?MGC_ANDROID_GPU_SYNC_FD:MGC_ANDROID_HOST_WAIT_COMPAT;MgcLease *lease=nullptr;status=mgc_android_import(s->desc.domain,&imp,&lease);p.vulkan_sampleable=status;int32_t fd=-1;if(!status){status=mgc_android_release_to_external(lease,&fd);if(!status){status=wait_probe_fd(fd);if(!status){status=mgc_android_set_acquire_fence(lease,-1);if(status){s->unused_reservations.push_back(lease);lease=nullptr;}}else{if(fd>=0){close(fd);fd=-1;}s->gl_cleanup_uncertain=true;s->unused_reservations.push_back(lease);lease=nullptr;}}else if(fd>=0){close(fd);fd=-1;s->gl_cleanup_uncertain=true;s->unused_reservations.push_back(lease);lease=nullptr;}p.vulkan_sampleable=status;mgc_lease_release(lease);}p.vulkan_storage=MGC_UNSUPPORTED_CAPABILITY;if(!s->gl_cleanup_uncertain){MgcAndroidAllocateDesc alloc{};alloc.header=MGC_HEADER_INIT(MgcAndroidAllocateDesc);alloc.width=d.width;alloc.height=d.height;alloc.content_id=next_content.fetch_add(1);alloc.access=MGC_ACCESS_WRITE;alloc.sync_mode=imp.sync_mode;lease=nullptr;auto storage=mgc_android_allocate(s->desc.domain,&alloc,&lease);p.vulkan_storage=storage;if(!storage){int32_t release=-1;storage=mgc_android_release_to_external(lease,&release);if(!storage){storage=wait_probe_fd(release);if(!storage){storage=mgc_android_set_acquire_fence(lease,-1);if(storage){s->unused_reservations.push_back(lease);lease=nullptr;}}else{if(release>=0){close(release);release=-1;}s->gl_cleanup_uncertain=true;s->unused_reservations.push_back(lease);lease=nullptr;}}else if(release>=0){close(release);release=-1;s->gl_cleanup_uncertain=true;s->unused_reservations.push_back(lease);lease=nullptr;}mgc_lease_release(lease);p.vulkan_storage=storage;}if(!status)status=storage;}}
     for(uint32_t feature:{MGC_CAP_SYNC_FD_IMPORT,MGC_CAP_SYNC_FD_EXPORT}){MgcCapability c{};c.header=MGC_HEADER_INIT(MgcCapability);auto result=mgc_domain_capability(s->desc.domain,feature,&c);auto v=mgm_fence_probe_status(result,c,s->native_fence);if(feature==MGC_CAP_SYNC_FD_IMPORT)p.native_fence_import=v;else p.native_fence_export=v;}
     status=mgm_fence_overall(status,s->desc.path,p.native_fence_import,p.native_fence_export);
     if(!state.finish())status=MGC_INTERNAL_ERROR;
@@ -846,7 +847,23 @@ MgcStatus mgm_android_capture_oes(MgmAndroidSession *s,const MgmAndroidCapture *
     // Snapshot only after poll and lease calls: either can invoke user code
     // which changes context or arbitrary GL state despite SessionOperation.
     CheckedGlState state(s->display,s->context);status=state.begin();
-    if(status)return hold_unknown(status);
+    if(status){
+        const auto& report=state.report();
+        if(state.unsafe()||!s->current()||
+           (report.mutation_attempted&&!report.restore_succeeded)||
+           (report.active_switched&&report.restore_attempted&&!report.restore_succeeded))
+            return hold_unknown(status);
+        if(before_fd>=0){close(before_fd);before_fd=-1;}
+        const auto end=mgc_android_set_acquire_fence(writing,-1);
+        if(!s->current())return hold_unknown(MGC_INTERNAL_ERROR,EGL_NO_SYNC_KHR,end!=MGC_SUCCESS,end==MGC_SUCCESS);
+        if(end){
+            Read held{nullptr,EGL_NO_SYNC_KHR,0,EGL_NO_IMAGE_KHR,true,false,writing};
+            s->pending.push_back(held);writing=nullptr;return end;
+        }
+        mgc_lease_release(writing);writing=nullptr;
+        if(!s->current()){s->gl_cleanup_uncertain=true;return MGC_INTERNAL_ERROR;}
+        return status;
+    }
     auto transaction_failure=[&](MgcStatus cause,EGLSyncKHR fence=EGL_NO_SYNC_KHR){
         if(state.ready()&&!state.unsafe()){
             auto restored=state.finish();if(restored)cause=restored;
@@ -920,7 +937,7 @@ MgcStatus mgm_android_compare_inputs(MgmAndroidSession *s,MgmFrame *a,MgmFrame *
     mgm_detail::write_desc(out,result,size);return MGC_SUCCESS;
 }
 MgcStatus mgm_android_draw(MgmAndroidSession *s,MgmFrame *frame,uint32_t width,uint32_t height){
-    if(!s||!s->current()||!frame||!width||!height)return MGC_INVALID_ARGUMENT;
+    if(!s||!s->current()||!frame||!width||!height||width>uint32_t(std::numeric_limits<GLsizei>::max())||height>uint32_t(std::numeric_limits<GLsizei>::max()))return MGC_INVALID_ARGUMENT;
     SessionOperation operation(s);if(!operation||s->closing||s->initializing)return MGC_BUSY;if(!s->usable())return MGC_INTERNAL_ERROR;
     CheckedGlState preflight(s->display,s->context);auto status=preflight.preflight();
     if(status){if(preflight.unsafe())s->gl_cleanup_uncertain=true;return status;}

@@ -779,9 +779,125 @@ public final class GlesMotionWarp implements WindowBackend {
         if (release.right != null) release.right.slot.fences.acceptRead(release.rightFence);
     }
 
+    private static final class GlStateGuard implements AutoCloseable {
+        private static final int[] CAPS = {
+            GLES30.GL_DEPTH_TEST, GLES30.GL_BLEND, GLES30.GL_SCISSOR_TEST,
+            GLES30.GL_CULL_FACE, GLES30.GL_STENCIL_TEST, GLES30.GL_RASTERIZER_DISCARD,
+            GLES30.GL_SAMPLE_COVERAGE, GLES30.GL_SAMPLE_ALPHA_TO_COVERAGE
+        };
+        private final int drawFbo, readFbo, program, vao, activeTexture;
+        private final int[] viewport = new int[4];
+        private final boolean[] colorMask = new boolean[4];
+        private final boolean[] enabled = new boolean[CAPS.length];
+        private final int[] textures2d, samplers;
+        private final boolean restoreOes, restorePack, restoreUnpack;
+        private final int textureOes;
+        private final int packBuffer, packAlignment, packRowLength, packSkipRows, packSkipPixels;
+        private final int unpackBuffer, unpackAlignment, unpackRowLength, unpackSkipRows, unpackSkipPixels;
+
+        private static int glInt(int pname) {
+            int[] value = new int[1];
+            GLES30.glGetIntegerv(pname, value, 0);
+            return value[0];
+        }
+
+        GlStateGuard(int textureUnits, boolean saveOes, boolean savePack, boolean saveUnpack) {
+            drawFbo = glInt(GLES30.GL_DRAW_FRAMEBUFFER_BINDING);
+            readFbo = glInt(GLES30.GL_READ_FRAMEBUFFER_BINDING);
+            program = glInt(GLES30.GL_CURRENT_PROGRAM);
+            vao = glInt(GLES30.GL_VERTEX_ARRAY_BINDING);
+            activeTexture = glInt(GLES30.GL_ACTIVE_TEXTURE);
+            GLES30.glGetIntegerv(GLES30.GL_VIEWPORT, viewport, 0);
+            GLES30.glGetBooleanv(GLES30.GL_COLOR_WRITEMASK, colorMask, 0);
+            for (int i = 0; i < CAPS.length; i++) enabled[i] = GLES30.glIsEnabled(CAPS[i]);
+            textures2d = new int[textureUnits];
+            samplers = new int[textureUnits];
+            restoreOes = saveOes;
+            int savedOes = 0;
+            for (int unit = 0; unit < textureUnits; unit++) {
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + unit);
+                textures2d[unit] = glInt(GLES30.GL_TEXTURE_BINDING_2D);
+                samplers[unit] = glInt(GLES30.GL_SAMPLER_BINDING);
+                if (unit == 0 && saveOes) savedOes = glInt(GLES11Ext.GL_TEXTURE_BINDING_EXTERNAL_OES);
+                GLES30.glBindSampler(unit, 0);
+            }
+            textureOes = savedOes;
+            restorePack = savePack;
+            if (savePack) {
+                packBuffer = glInt(GLES30.GL_PIXEL_PACK_BUFFER_BINDING);
+                packAlignment = glInt(GLES30.GL_PACK_ALIGNMENT);
+                packRowLength = glInt(GLES30.GL_PACK_ROW_LENGTH);
+                packSkipRows = glInt(GLES30.GL_PACK_SKIP_ROWS);
+                packSkipPixels = glInt(GLES30.GL_PACK_SKIP_PIXELS);
+            } else {
+                packBuffer = packAlignment = packRowLength = packSkipRows = packSkipPixels = 0;
+            }
+            restoreUnpack = saveUnpack;
+            if (saveUnpack) {
+                unpackBuffer = glInt(GLES30.GL_PIXEL_UNPACK_BUFFER_BINDING);
+                unpackAlignment = glInt(GLES30.GL_UNPACK_ALIGNMENT);
+                unpackRowLength = glInt(GLES30.GL_UNPACK_ROW_LENGTH);
+                unpackSkipRows = glInt(GLES30.GL_UNPACK_SKIP_ROWS);
+                unpackSkipPixels = glInt(GLES30.GL_UNPACK_SKIP_PIXELS);
+                GLES30.glBindBuffer(GLES30.GL_PIXEL_UNPACK_BUFFER, 0);
+                GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1);
+                GLES30.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, 0);
+                GLES30.glPixelStorei(GLES30.GL_UNPACK_SKIP_ROWS, 0);
+                GLES30.glPixelStorei(GLES30.GL_UNPACK_SKIP_PIXELS, 0);
+            } else {
+                unpackBuffer = unpackAlignment = unpackRowLength = unpackSkipRows = unpackSkipPixels = 0;
+            }
+            GLES30.glBindVertexArray(0);
+            GLES30.glColorMask(true, true, true, true);
+            for (int cap : CAPS) GLES30.glDisable(cap);
+        }
+
+        @Override public void close() {
+            GLES30.glBindFramebuffer(GLES30.GL_DRAW_FRAMEBUFFER, drawFbo);
+            GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, readFbo);
+            GLES30.glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+            GLES30.glUseProgram(program);
+            GLES30.glBindVertexArray(vao);
+            GLES30.glColorMask(colorMask[0], colorMask[1], colorMask[2], colorMask[3]);
+            for (int i = 0; i < CAPS.length; i++) {
+                if (enabled[i]) GLES30.glEnable(CAPS[i]);
+                else GLES30.glDisable(CAPS[i]);
+            }
+            for (int unit = 0; unit < textures2d.length; unit++) {
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + unit);
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textures2d[unit]);
+                if (unit == 0 && restoreOes) GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureOes);
+                GLES30.glBindSampler(unit, samplers[unit]);
+            }
+            GLES30.glActiveTexture(activeTexture);
+            if (restorePack) {
+                GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, packBuffer);
+                GLES30.glPixelStorei(GLES30.GL_PACK_ALIGNMENT, packAlignment);
+                GLES30.glPixelStorei(GLES30.GL_PACK_ROW_LENGTH, packRowLength);
+                GLES30.glPixelStorei(GLES30.GL_PACK_SKIP_ROWS, packSkipRows);
+                GLES30.glPixelStorei(GLES30.GL_PACK_SKIP_PIXELS, packSkipPixels);
+            }
+            if (restoreUnpack) {
+                GLES30.glBindBuffer(GLES30.GL_PIXEL_UNPACK_BUFFER, unpackBuffer);
+                GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, unpackAlignment);
+                GLES30.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, unpackRowLength);
+                GLES30.glPixelStorei(GLES30.GL_UNPACK_SKIP_ROWS, unpackSkipRows);
+                GLES30.glPixelStorei(GLES30.GL_UNPACK_SKIP_PIXELS, unpackSkipPixels);
+            }
+        }
+    }
+
+    static boolean deadlinePassed(long nowNs, long deadlineNs) {
+        long remaining = deadlineNs - nowNs;
+        if (nowNs >= 0 && deadlineNs < 0 && remaining > (1L << 61)) return true;
+        return remaining <= 0L;
+    }
+
     @Override public Object capture(int oes, float[] transform, long sourceId, long ptsUs) {
         requireOwner();
         if (closingAhb) throw new IllegalStateException("AHB capture is closing");
+        if (transform == null || transform.length < 16)
+            throw new IllegalArgumentException("expected 4x4 transform matrix");
         for (SourceSlot slot : sources) {
             if (slot.active != null || (slot.compactReadback != null && slot.compactReadback.pending())) continue;
             if (sharedDraw && !slot.fences.retireForReuse()) continue;
@@ -793,7 +909,7 @@ public final class GlesMotionWarp implements WindowBackend {
                 ahbGlUsed = true;
                 slot.unprovenProducer = true;
             }
-            try {
+            try (GlStateGuard ignored = new GlStateGuard(1, true, !useAhb, false)) {
                 GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, captureFramebuffers[slot.slotIndex]);
                 viewport(frameWidth, frameHeight);
                 GLES30.glUseProgram(copyProgram);
@@ -817,8 +933,6 @@ public final class GlesMotionWarp implements WindowBackend {
                 if (sharedDraw) slot.fences.publish();
                 slot.active = captured;
                 return slot.active;
-            } finally {
-                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
             }
         }
         return null;
@@ -842,7 +956,7 @@ public final class GlesMotionWarp implements WindowBackend {
     @Override public long submit(Object left, Object right, long deadlineNs) {
         requireOwner();
         if (closingAhb) throw new IllegalStateException("AHB capture is closing");
-        if (pending != null || System.nanoTime() >= deadlineNs) return 0L;
+        if (pending != null || deadlinePassed(System.nanoTime(), deadlineNs)) return 0L;
         Source first = valid(left), second = valid(right);
         if (!compactReady(first) || !compactReady(second)) return 0L;
         if (first.id >= second.id || first.ptsUs >= second.ptsUs) {
@@ -858,7 +972,7 @@ public final class GlesMotionWarp implements WindowBackend {
                 pending = worker.submit(() -> {
                     long started = System.nanoTime();
                     try {
-                        if (started >= deadlineNs) {
+                        if (deadlinePassed(started, deadlineNs)) {
                             motion.status = DEADLINE_REJECTED;
                             return motion;
                         }
@@ -895,7 +1009,7 @@ public final class GlesMotionWarp implements WindowBackend {
                         }
                         long estimated = System.nanoTime();
                         motion.nativeEstimateNs = estimated - started;
-                        if (motion.status == 0 && !motion.ahbPending && estimated >= deadlineNs) {
+                        if (motion.status == 0 && !motion.ahbPending && deadlinePassed(estimated, deadlineNs)) {
                             motion.status = DEADLINE_REJECTED;
                             return motion;
                         }
@@ -966,42 +1080,45 @@ public final class GlesMotionWarp implements WindowBackend {
         if (width != outputWidth || height != outputHeight) {
             throw new IllegalArgumentException("expected " + outputWidth + "x" + outputHeight + " output");
         }
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
-        viewport(width, height);
-        if (frame instanceof Source) {
-            GLES30.glUseProgram(originalProgram);
-            bindTexture(0, GLES30.GL_TEXTURE_2D, ((Source) frame).slot.texture);
-            quad();
-        } else {
-            Motion motion = (Motion) frame;
-            lastDrawn = motion;
-            GLES30.glUseProgram(warpProgram);
-            if (!warpSamplersInitialized) initializeWarpSamplers();
-            bindTexture(0, GLES30.GL_TEXTURE_2D, motion.left.slot.texture);
-            bindTexture(1, GLES30.GL_TEXTURE_2D, motion.right.slot.texture);
-            bindTexture(2, GLES30.GL_TEXTURE_2D, flowTexture);
-            motion.flow.positions.clear();
-            GLES30.glTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, GRID_W, GRID_H, GLES30.GL_RGBA,
-                GLES30.GL_FLOAT, motion.flow.positions);
-            bindTexture(3, GLES30.GL_TEXTURE_2D, confidenceTexture);
-            motion.flow.confidence.clear();
-            GLES30.glTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, GRID_W, GRID_H, GLES30.GL_RG,
-                GLES30.GL_UNSIGNED_BYTE, motion.flow.confidence);
-            bindTexture(4, GLES30.GL_TEXTURE_2D, candidateTexture);
-            motion.flow.midpointCandidates.clear();
-            GLES30.glTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, GRID_W, QcomCandidateField.ROWS,
-                GLES30.GL_RGBA, GLES30.GL_FLOAT, motion.flow.midpointCandidates);
-            if (cellPriorTexture != 0) {
-                // glTexSubImage2D writes to the texture bound on the active unit, so each upload
-                // binds its target first; the same binding serves the draw that follows.
-                bindTexture(5, GLES30.GL_TEXTURE_2D, cellPriorTexture);
-                motion.flow.cellPrior.clear();
-                GLES30.glTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, GRID_W, GRID_H,
-                    GLES30.GL_RG, GLES30.GL_UNSIGNED_BYTE, motion.flow.cellPrior);
+        final boolean original = frame instanceof Source;
+        final int units = original ? 1 : (cellPriorTexture != 0 ? 6 : 5);
+        try (GlStateGuard ignored = new GlStateGuard(units, false, false, !original)) {
+            viewport(width, height);
+            if (original) {
+                GLES30.glUseProgram(originalProgram);
+                bindTexture(0, GLES30.GL_TEXTURE_2D, ((Source) frame).slot.texture);
+                quad();
+            } else {
+                Motion motion = (Motion) frame;
+                lastDrawn = motion;
+                GLES30.glUseProgram(warpProgram);
+                if (!warpSamplersInitialized) initializeWarpSamplers();
+                bindTexture(0, GLES30.GL_TEXTURE_2D, motion.left.slot.texture);
+                bindTexture(1, GLES30.GL_TEXTURE_2D, motion.right.slot.texture);
+                bindTexture(2, GLES30.GL_TEXTURE_2D, flowTexture);
+                motion.flow.positions.clear();
+                GLES30.glTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, GRID_W, GRID_H, GLES30.GL_RGBA,
+                    GLES30.GL_FLOAT, motion.flow.positions);
+                bindTexture(3, GLES30.GL_TEXTURE_2D, confidenceTexture);
+                motion.flow.confidence.clear();
+                GLES30.glTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, GRID_W, GRID_H, GLES30.GL_RG,
+                    GLES30.GL_UNSIGNED_BYTE, motion.flow.confidence);
+                bindTexture(4, GLES30.GL_TEXTURE_2D, candidateTexture);
+                motion.flow.midpointCandidates.clear();
+                GLES30.glTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, GRID_W, QcomCandidateField.ROWS,
+                    GLES30.GL_RGBA, GLES30.GL_FLOAT, motion.flow.midpointCandidates);
+                if (cellPriorTexture != 0) {
+                    // glTexSubImage2D writes to the texture bound on the active unit, so each upload
+                    // binds its target first; the same binding serves the draw that follows.
+                    bindTexture(5, GLES30.GL_TEXTURE_2D, cellPriorTexture);
+                    motion.flow.cellPrior.clear();
+                    GLES30.glTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, GRID_W, GRID_H,
+                        GLES30.GL_RG, GLES30.GL_UNSIGNED_BYTE, motion.flow.cellPrior);
+                }
+                GLES30.glDrawArraysInstanced(GLES30.GL_TRIANGLE_STRIP, 0, 4, (GRID_W + 1) * (GRID_H + 1));
             }
-            GLES30.glDrawArraysInstanced(GLES30.GL_TRIANGLE_STRIP, 0, 4, (GRID_W + 1) * (GRID_H + 1));
+            checkGl("full-resolution output warp");
         }
-        checkGl("full-resolution output warp");
     }
 
     @Override public void release(Object frame) {
