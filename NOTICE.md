@@ -6,3 +6,5 @@
 
 identity effect 只保留内容 lease 与元数据，不生成 RIFE 推理结果，也不声称 GPU 加速。
 HOST_WAIT、SYNC_FD、解码器 AHB、HDR、SurfaceControl 与实际 A/V 资格必须有单独设备证据；缺证据不加入支持清单。
+
+可选双协议（2026-12-25）：本项目亦可选用 Apache 2.0-NC License（SPDX: LicenseRef-Apache-2.0-NC，见 LICENSE-APACHENC）。组合 SPDX：LicenseRef-AGPLNC-3.0-Strict OR LicenseRef-Apache-2.0-NC。第三方上游声明保持不变。
