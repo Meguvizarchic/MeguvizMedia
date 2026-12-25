@@ -11,6 +11,7 @@ package io.github.jichuo1.meguviz.media;
 import java.io.IOException;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -195,8 +196,16 @@ public class FrameGenerationSessionTest {
         Path dir = Files.createTempDirectory("mgm-runtime-path-test");
         try {
             Path real = Files.createFile(dir.resolve("libfake.so"));
-            Path link = Files.createSymbolicLink(dir.resolve("liblink.so"), real);
-            assertThrows(IOException.class, () -> MediaRuntime.loadValidatedAbsolutePath(link.toAbsolutePath().toString()));
+            Path link = null;
+            try {
+                link = Files.createSymbolicLink(dir.resolve("liblink.so"), real);
+            } catch (UnsupportedOperationException | FileSystemException ignored) {
+                // Unprivileged Windows hosts without Developer Mode cannot create symlinks.
+            }
+            if (link != null) {
+                Path symlinkPath = link;
+                assertThrows(IOException.class, () -> MediaRuntime.loadValidatedAbsolutePath(symlinkPath.toAbsolutePath().toString()));
+            }
         } finally {
             Files.deleteIfExists(dir.resolve("liblink.so"));
             Files.deleteIfExists(dir.resolve("libfake.so"));
