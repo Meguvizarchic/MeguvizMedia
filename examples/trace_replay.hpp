@@ -31,6 +31,7 @@
 #include <share.h>
 #include <sys/stat.h>
 #else
+#include <cerrno>
 #include <fcntl.h>
 #include <unistd.h>
 #endif
@@ -102,10 +103,13 @@ inline void write_exclusive(const std::filesystem::path &path,const std::string 
         const auto amount=std::min<size_t>(data.size()-offset,1024u*1024u);
 #ifdef _WIN32
         int n=_write(fd,data.data()+offset,static_cast<unsigned>(amount));
+        if(n<=0){ok=false;break;}
 #else
-        auto n=::write(fd,data.data()+offset,amount);
+        ssize_t n=-1;
+        do { n=::write(fd,data.data()+offset,amount); } while(n<0&&errno==EINTR);
+        if(n<=0){ok=false;break;}
 #endif
-        if(n<=0){ok=false;break;}offset+=static_cast<size_t>(n);
+        offset+=static_cast<size_t>(n);
     }
 #ifdef _WIN32
     if(_close(fd)!=0)ok=false;

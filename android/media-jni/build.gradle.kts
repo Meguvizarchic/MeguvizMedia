@@ -6,6 +6,7 @@ android {
     ndkVersion = "30.0.16248370"
     defaultConfig {
         minSdk = 27
+        consumerProguardFiles("../media-api/consumer-rules.pro")
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=c++_static", "-DMGM_IDENTITY_SDK_ROOT=${identitySdkRoot.get()}") } }
     }

@@ -11,9 +11,11 @@ package io.github.jichuo1.meguviz.media;
 import android.content.Context;
 import android.os.PerformanceHintManager;
 import android.os.WorkDuration;
+import android.annotation.SuppressLint;
 import android.annotation.TargetApi;
 
 /** API 35 isolation: older runtimes never load WorkDuration or report a scalar fallback. */
+@SuppressLint("UseRequiresApi")
 @TargetApi(35)
 final class MediaPerformanceHintApi35 implements AutoCloseable {
     private PerformanceHintManager.Session session;
@@ -21,11 +23,15 @@ final class MediaPerformanceHintApi35 implements AutoCloseable {
 
     private MediaPerformanceHintApi35(PerformanceHintManager.Session session) { this.session = session; }
 
+    static MediaPerformanceHintApi35 wrap(PerformanceHintManager.Session created) {
+        return created == null ? null : new MediaPerformanceHintApi35(created);
+    }
+
     static MediaPerformanceHintApi35 create(Context context, long targetNs, int workerThreadId) {
         try {
             PerformanceHintManager manager = context.getSystemService(PerformanceHintManager.class);
             if (manager == null) return null;
-            return new MediaPerformanceHintApi35(manager.createHintSession(new int[]{workerThreadId}, targetNs));
+            return wrap(manager.createHintSession(new int[]{workerThreadId}, targetNs));
         } catch (RuntimeException unavailable) {
             return null; // Optional power hints must never take down media playback.
         }

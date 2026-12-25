@@ -629,7 +629,7 @@ public final class GlesMotionWarp implements WindowBackend {
     private int lumaTexture, flowTexture, confidenceTexture, candidateTexture;
     private int cellPriorTexture;
     /** Retained only for the census and prior-occupancy receipts; holds no ownership. */
-    private Motion lastDrawn;
+    private volatile Motion lastDrawn;
     private boolean closed;
 
     public GlesMotionWarp() {

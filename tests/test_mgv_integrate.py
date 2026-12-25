@@ -7,6 +7,7 @@
 # Part I of LICENSE. Part I controls absolutely over Part II.
 
 """Focused synthetic checks for the offline package identity inspector."""
+import atexit
 import hashlib
 import base64
 import importlib.util
@@ -14,7 +15,7 @@ import io
 import json
 from pathlib import Path
 import sys
-import time
+import tempfile
 import unittest
 from unittest.mock import patch
 import warnings
@@ -25,8 +26,9 @@ MODULE = ROOT / "MeguvizMedia/tools/mgv_integrate.py"
 spec = importlib.util.spec_from_file_location("mgv_integrate", MODULE)
 inspector = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(inspector)
-BASE = ROOT / "coordination/verification" / ("mgv-integrate-fixtures-" + str(time.time_ns()))
-BASE.mkdir(parents=True)
+_TEMP_DIR = tempfile.TemporaryDirectory(prefix="mgv-integrate-fixtures-")
+atexit.register(_TEMP_DIR.cleanup)
+BASE = Path(_TEMP_DIR.name)
 CLASS_BYTES = base64.b64decode(
     "yv66vgAAADQADQoAAgADBwAEDAAFAAYBABBqYXZhL2xhbmcvT2JqZWN0AQAGPGluaXQ+AQADKClWBwAIAQAraW8vZ2l0aHViL2ppY2h1bzEvbWVndXZpei9tZWRpYS9NZWRpYU5hdGl2ZQEABENvZGUBAA9MaW5lTnVtYmVyVGFibGUBAApTb3VyY2VGaWxlAQAQTWVkaWFOYXRpdmUuamF2YQAxAAcAAgAAAAAAAQABAAUABgABAAkAAAAdAAEAAQAAAAUqtwABsQAAAAEACgAAAAYAAQAAAAEAAQALAAAAAgAM")
 
@@ -428,6 +430,18 @@ class SourceLockTests(unittest.TestCase):
             inspector.build_candidate(root / "missing-lock.json", root, root / "missing-api.aar", "a" * 64,
                                       root / "dependencies" / "new-output")
         self.assertFalse((root / "dependencies" / "new-output").exists())
+
+    def test_existing_out_file_returns_clean_json_fail(self):
+        root, path, _, _, _ = fixture("existing-out")
+        existing = root / "report.json"
+        existing.write_text("keep", encoding="utf-8")
+        buf = io.StringIO()
+        with patch.object(sys, "stdout", buf):
+            rc = inspector.main(["inspect-package", "--manifest", str(path), "--out", str(existing)])
+        self.assertEqual(rc, 2)
+        self.assertEqual(existing.read_text(encoding="utf-8"), "keep")
+        payload = json.loads(buf.getvalue())
+        self.assertEqual(payload["result"], "FAIL")
 
 
 if __name__ == "__main__":

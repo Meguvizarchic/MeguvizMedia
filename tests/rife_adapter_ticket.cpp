@@ -33,10 +33,11 @@ struct Task {
     MgcContextFn release = nullptr;
 };
 MgrSession session;
-std::array<Task, 2> tasks;
-std::array<MgcTicket, 2> tickets;
+std::array<Task, 5> tasks;
+std::array<MgcTicket, 5> tickets;
 std::atomic<unsigned> accepted{0}, callbacks{0};
 std::atomic<MgcTicket *> cancelled{nullptr};
+std::atomic<uint32_t> last_sync_mode{0};
 std::mutex gate;
 std::condition_variable changed;
 bool first_retired = false, may_return = false;
@@ -64,6 +65,9 @@ MgcStatus mgr_session_close(MgrSession *) {
 }
 MgcStatus mgr_submit(MgrSession *, const MgrRequest *request, MgrCompletionFn cb,
                      void *context, MgcContextFn retain, MgcContextFn release, MgcTicket **out) {
+    last_sync_mode = request->output_sync_mode;
+    if (request->output_storage_usage != MGC_RESOURCE_ANDROID_AHB && request->output_sync_mode != 0)
+        return MGC_INVALID_ARGUMENT;
     const auto slot = accepted.fetch_add(1);
     CHECK(slot < tasks.size());
     CHECK(request->request_id == reused_id);
@@ -146,10 +150,18 @@ int main() {
         std::unique_lock<std::mutex> lock(gate);
         CHECK(changed.wait_for(lock, std::chrono::seconds(5), [] { return first_retired; }));
     }
+    // Zero-timeout drain must not report MGC_SUCCESS while submitting > 0.
+    CHECK(api.drain(effect, 0) == MGC_TIMEOUT);
     close_probe = true;
     CHECK(mgm_rife_effect_release(effect) == MGC_BUSY);
     close_probe = false;
     submit();
+    // Bounded drain on another thread must wait until both submitting and active clear.
+    std::atomic<bool> drain_done{false};
+    std::thread drainer([&] {
+        CHECK(api.drain(effect, UINT64_MAX) == MGC_SUCCESS);
+        drain_done = true;
+    });
     {
         std::lock_guard<std::mutex> lock(gate);
         may_return = true;
@@ -158,10 +170,51 @@ int main() {
     first.join();
     CHECK(api.cancel(effect, reused_id) == MGC_SUCCESS);
     const bool target_is_current = cancelled.load() == &tickets[1];
+    CHECK(!drain_done.load());
     complete(1);
-    CHECK(callbacks == 2 && mgm_rife_effect_release(effect) == MGC_SUCCESS);
+    drainer.join();
+    CHECK(drain_done.load());
+
+    // Re-entrant submit inside completion callback must succeed (active cleared before callback),
+    // while re-entrant drain and effect release inside callback must return MGC_BUSY.
+    struct ReentryCtx {
+        MgmEffect *effect;
+        MgmEffectApi *api;
+        MgmEffectRequest *request;
+        MgcStatus resubmit_status = MGC_INTERNAL_ERROR;
+        MgcStatus reentrant_drain_status = MGC_INTERNAL_ERROR;
+        MgcStatus reentrant_release_status = MGC_INTERNAL_ERROR;
+    } ctx{effect, &api, &request};
+    mgm_frame_retain(request.left);
+    mgm_frame_retain(request.right);
+    CHECK(api.submit(effect, &request, [](void *p, uint64_t id, MgcStatus status, MgmFrame *out) {
+        CHECK(id == reused_id && status == MGC_CANCELLED && !out);
+        auto *c = static_cast<ReentryCtx *>(p);
+        c->reentrant_drain_status = c->api->drain(c->effect, 0);
+        c->reentrant_release_status = mgm_rife_effect_release(c->effect);
+        mgm_frame_retain(c->request->left);
+        mgm_frame_retain(c->request->right);
+        c->resubmit_status = c->api->submit(c->effect, c->request, [](void *, uint64_t, MgcStatus, MgmFrame *) {
+            ++callbacks;
+        }, nullptr, nullptr, nullptr);
+        ++callbacks;
+    }, &ctx, nullptr, nullptr) == MGC_ACCEPTED);
+    complete(2);
+    CHECK(ctx.reentrant_drain_status == MGC_BUSY);
+    CHECK(ctx.reentrant_release_status == MGC_BUSY);
+    CHECK(ctx.resubmit_status == MGC_ACCEPTED);
+    complete(3);
+
+    // RGB8 request with nonzero output_sync_mode must be forwarded to mgr_submit and rejected.
+    request.output_sync_mode = 99;
+    CHECK(api.submit(effect, &request, [](void *, uint64_t, MgcStatus, MgmFrame *) {}, nullptr, nullptr, nullptr) == MGC_INVALID_ARGUMENT);
+    CHECK(last_sync_mode.load() == 99);
+    request.output_sync_mode = 0;
+
+    CHECK(callbacks == 4 && mgm_rife_effect_release(effect) == MGC_SUCCESS);
     for (size_t i = 0; i < frames.size(); ++i) CHECK(frames[i].refs == 1 && content[i].refs == 1);
     const auto old_refs = tickets[0].refs.load(), current_refs = tickets[1].refs.load();
+    CHECK(tickets[2].refs.load() == 0 && tickets[3].refs.load() == 0);
     std::cout << "{\"cancelled_current\":" << (target_is_current ? "true" : "false")
               << ",\"premature_close_calls\":" << premature_close_calls
               << ",\"old_ticket_refs\":" << old_refs << ",\"current_ticket_refs\":" << current_refs << "}\n";

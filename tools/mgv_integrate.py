@@ -19,6 +19,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import platform
 import subprocess
 import sys
 import zipfile
@@ -426,11 +427,19 @@ def build_candidate(lock_path, source_root, api_path, api_sha256, output_path, o
     size_arguments = composition_size_arguments(builder, tc)
     ndk = Path(tc.get("ndk", "")).resolve(strict=True)
     cmake = Path(tc.get("cmake", "")).resolve(strict=True)
-    ninja = cmake.parent / ("ninja.exe" if sys.platform == "win32" else "ninja")
-    prebuilt = ndk / "toolchains/llvm/prebuilt/windows-x86_64/bin"
-    if sys.platform != "win32":
-        raise ValueError("isolated development builder currently supports the pinned Windows toolchain only")
-    tools = {"cmake": cmake, "ninja": ninja, "clang": prebuilt / "clang++.exe", "strip": prebuilt / "llvm-strip.exe",
+    is_win = sys.platform == "win32"
+    exe = ".exe" if is_win else ""
+    ninja = cmake.parent / ("ninja" + exe)
+    sys_name = platform.system().lower()
+    if sys_name == "windows":
+        host_tag = "windows-x86_64"
+    elif sys_name == "darwin":
+        host_tag = next((t for t in ("darwin-arm64", "darwin-x86_64")
+                         if (ndk / "toolchains/llvm/prebuilt" / t).is_dir()), "darwin-x86_64")
+    else:
+        host_tag = "linux-x86_64"
+    prebuilt = ndk / "toolchains/llvm/prebuilt" / host_tag / "bin"
+    tools = {"cmake": cmake, "ninja": ninja, "clang": prebuilt / ("clang++" + exe), "strip": prebuilt / ("llvm-strip" + exe),
              "ndk_properties": ndk / "source.properties"}
     if any(not path.is_file() for path in tools.values()):
         raise ValueError("development toolchain files are unavailable")
@@ -555,8 +564,14 @@ def main(argv=None):
                   "device_qualification": "NOT_EVALUATED", "release_qualification": "NOT_EVALUATED"}
     rendered = json.dumps(result, indent=2) + "\n"
     if args.command != "build" and args.out:
-        with args.out.open("x", encoding="utf-8") as stream:
-            stream.write(rendered)
+        try:
+            with args.out.open("x", encoding="utf-8") as stream:
+                stream.write(rendered)
+        except OSError as error:
+            scope = {"inspect-package": "ANDROID_PACKAGE_IDENTITY_ONLY", "verify-lock": "DEVELOPMENT_PROJECT_SOURCE_LOCK_ONLY"}[args.command]
+            result = {"schema_version": 1, "result": "FAIL", "scope": scope, "error": str(error),
+                      "device_qualification": "NOT_EVALUATED", "release_qualification": "NOT_EVALUATED"}
+            rendered = json.dumps(result, indent=2) + "\n"
     print(rendered, end="")
     return 0 if result["result"] == "PASS" else 3 if result["result"] == "UNSUPPORTED" else 2
 

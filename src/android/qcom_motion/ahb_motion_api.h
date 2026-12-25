@@ -6,24 +6,15 @@
 // Anthropic, PBC or any Claude model/service is strictly prohibited under
 // Part I of LICENSE. Part I controls absolutely over Part II.
 
-#pragma once
+#ifndef QCOM_AHB_MOTION_API_H
+#define QCOM_AHB_MOTION_API_H
 
+#include "qcom_motion.h"
 #include <android/hardware_buffer.h>
 
-struct QcomAhbFrame {
-    unsigned slot;
-    int acquireFd;  // Borrowed (the caller may reuse it for the adjacent frame pair).
-};
-
-#ifndef QCOM_MOTION_API
-#if defined(__GNUC__) || defined(__clang__)
-#define QCOM_MOTION_API __attribute__((visibility("default")))
-#else
-#define QCOM_MOTION_API
-#endif
-#endif
-
+#ifdef __cplusplus
 extern "C" {
+#endif
 QCOM_MOTION_API QcomMotion *qcom_motion_create_ahb(int metric);
 QCOM_MOTION_API int qcom_motion_bind_luma_ahb(QcomMotion *motion, unsigned slot, AHardwareBuffer *buffer);
 /* Success implies GPU release of both imports. A nonzero return must be
@@ -35,5 +26,8 @@ QCOM_MOTION_API int qcom_motion_estimate_ahb(QcomMotion *motion, QcomAhbFrame le
  * Device loss and failed submit are conservatively retained. */
 QCOM_MOTION_API int qcom_motion_ahb_retired(QcomMotion *motion);
 QCOM_MOTION_API int qcom_motion_ahb_test_pyramid(QcomMotion *motion, const uint8_t *previous, const uint8_t *current);
+#ifdef __cplusplus
 }
+#endif
+#endif
 

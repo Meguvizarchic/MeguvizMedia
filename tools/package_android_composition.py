@@ -32,12 +32,12 @@ def gradle_cmd(gradle_arg,java_home):
     if gradle_arg:return [str(gradle_arg)]
     if platform.system().lower()=="windows":return ["cmd.exe","/d","/c",str(ROOT/"android/gradlew.bat")]
     if (ROOT/"android/gradlew").is_file():return [str(ROOT/"android/gradlew")]
-    found=shutil.which("gradle")
-    if found:return [found]
     wrapper_jar=ROOT/"android/gradle/wrapper/gradle-wrapper.jar"
     if wrapper_jar.is_file():
         java=str(Path(java_home)/"bin/java") if java_home else (shutil.which("java") or "java")
         return [java,"-classpath",str(wrapper_jar),"org.gradle.wrapper.GradleWrapperMain"]
+    found=shutil.which("gradle")
+    if found:return [found]
     return ["gradle"]
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--composition-dir",type=Path,default=ROOT/"artifacts/M6/android-composition")

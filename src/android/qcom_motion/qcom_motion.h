@@ -126,7 +126,10 @@ QCOM_MOTION_API int qcom_motion_estimate_extended(QcomMotion *motion, const uint
  * visibility outputs are filled from the device buffers the AHB path already
  * keeps.  Both outputs may be null.  Defined in ahb_motion_api.inc and only
  * present in the AHB-capable library. */
-struct QcomAhbFrame;
+typedef struct QcomAhbFrame {
+    unsigned slot;
+    int acquireFd;  /* Borrowed (the caller may reuse it for the adjacent frame pair). */
+} QcomAhbFrame;
 QCOM_MOTION_API int qcom_motion_estimate_ahb_extended(QcomMotion *motion, QcomAhbFrame left, QcomAhbFrame right,
                                       float *vectors, float *confidence, float *candidates,
                                       uint8_t *static_mask, float *visibility,

@@ -8,6 +8,8 @@
 
 package io.github.jichuo1.meguviz.media;
 
+import java.util.Locale;
+
 /** Bounded source-cadence state. All estimates and verdicts are owned by Media
  * core; this facade only transports values and owns the native handle. */
 public final class MediaCadence implements AutoCloseable {
@@ -40,7 +42,7 @@ public final class MediaCadence implements AutoCloseable {
     public synchronized Double sourceFps() { return snapshot().sourceFps; }
     public synchronized Verdict verdict() { return snapshot().verdict; }
     public synchronized String describe() {
-        Snapshot state = snapshot(); return String.format("%.2ffps frames=%d gaps=%d", state.sourceFps == null ? 0.0 : state.sourceFps, state.frames, state.gaps);
+        Snapshot state = snapshot(); return String.format(Locale.ROOT, "%.2ffps frames=%d gaps=%d", state.sourceFps == null ? 0.0 : state.sourceFps, state.frames, state.gaps);
     }
     @Override public synchronized void close() { if (handle != 0) { nRelease(handle); handle = 0; } }
     private static native long[] nCreate(int targetFps, int minSamples, boolean required);
