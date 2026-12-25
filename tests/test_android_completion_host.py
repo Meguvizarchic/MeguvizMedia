@@ -8,18 +8,23 @@
 
 """Run production JNI completion/queue sections with controlled host stubs.
 
-Run in a developer shell with MSVC cl.exe; output is evidence, not device proof.
+Supports MSVC cl.exe on Windows and g++/clang++ on Linux/macOS; output is evidence, not device proof.
 """
 import argparse
 import hashlib
 import json
 from pathlib import Path
+import platform
+import shutil
 import subprocess
 import time
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--out", required=True, type=Path)
 parser.add_argument("--source", type=Path)
+parser.add_argument("--compiler", type=str)
+parser.add_argument("--compute-include", type=Path)
+parser.add_argument("--rife-include", type=Path)
 args = parser.parse_args()
 repo = Path(__file__).resolve().parents[1]
 source = args.source.resolve() if args.source else repo / "distribution/android/android_jni.cpp"
@@ -43,10 +48,18 @@ root = args.out.resolve() / ("run-" + str(time.time_ns()))
 root.mkdir(parents=True)
 unit = root / "completion_host.cpp"
 unit.write_text(test, encoding="utf-8")
-exe = root / "completion_host.exe"
-argv = ["cl.exe", "/nologo", "/std:c++17", "/EHsc", "/utf-8", "/I" + str(repo / "include"),
-        "/I" + str(repo.parent / "MeguvizCompute/include"), "/I" + str(repo.parent / "MeguvizRIFE/include"),
-        "/Fe:" + str(exe), str(unit)]
+compute_inc = args.compute_include.resolve() if args.compute_include else (repo.parent / "MeguvizCompute/include")
+rife_inc = args.rife_include.resolve() if args.rife_include else (repo.parent / "MeguvizRIFE/include")
+is_win = platform.system().lower() == "windows"
+compiler = args.compiler or ("cl.exe" if is_win else (shutil.which("g++") or shutil.which("clang++") or "c++"))
+if is_win and Path(compiler).name.lower() in ("cl", "cl.exe"):
+    exe = root / "completion_host.exe"
+    argv = [compiler, "/nologo", "/std:c++17", "/EHsc", "/utf-8", "/I" + str(repo / "include"),
+            "/I" + str(compute_inc), "/I" + str(rife_inc), "/Fe:" + str(exe), str(unit)]
+else:
+    exe = root / ("completion_host.exe" if is_win else "completion_host")
+    argv = [compiler, "-std=c++17", "-fexceptions", "-pthread", "-I" + str(repo / "include"),
+            "-I" + str(compute_inc), "-I" + str(rife_inc), "-o", str(exe), str(unit)]
 commands = []
 for cmd in (argv, [str(exe)]):
     proc = subprocess.run(cmd, cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)

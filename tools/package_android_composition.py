@@ -13,22 +13,51 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import sys
 import zipfile
 
 ROOT=Path(__file__).resolve().parents[1]
+def detect_sdk():
+    for var in ("ANDROID_HOME","ANDROID_SDK_ROOT"):
+        if os.environ.get(var) and Path(os.environ[var]).is_dir():return Path(os.environ[var])
+    cands=[Path("/opt/android-sdk"),Path("/usr/local/lib/android/sdk"),Path.home()/"Android/Sdk",Path.home()/"Library/Android/sdk"]
+    if os.environ.get("LOCALAPPDATA"):cands.append(Path(os.environ["LOCALAPPDATA"])/"Android/Sdk")
+    for cand in cands:
+        if cand.is_dir():return cand
+    return Path("/opt/android-sdk")
+def gradle_cmd(gradle_arg,java_home):
+    if gradle_arg:return [str(gradle_arg)]
+    if platform.system().lower()=="windows":return ["cmd.exe","/d","/c",str(ROOT/"android/gradlew.bat")]
+    if (ROOT/"android/gradlew").is_file():return [str(ROOT/"android/gradlew")]
+    found=shutil.which("gradle")
+    if found:return [found]
+    wrapper_jar=ROOT/"android/gradle/wrapper/gradle-wrapper.jar"
+    if wrapper_jar.is_file():
+        java=str(Path(java_home)/"bin/java") if java_home else (shutil.which("java") or "java")
+        return [java,"-classpath",str(wrapper_jar),"org.gradle.wrapper.GradleWrapperMain"]
+    return ["gradle"]
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--composition-dir",type=Path,default=ROOT/"artifacts/M6/android-composition")
+parser.add_argument("--gradle",type=Path,help="Optional path to gradle/gradlew executable")
+parser.add_argument("--java-home",type=Path,help="Optional JAVA_HOME override")
+parser.add_argument("--android-home",type=Path,help="Optional ANDROID_HOME override")
+parser.add_argument("--online",action="store_true",help="Allow Gradle network access instead of --offline")
 args=parser.parse_args()
 OUT=args.composition_dir.resolve(strict=True)
 if not OUT.is_relative_to(ROOT.parent.resolve()):
     raise ValueError("Composition directory must be inside the task workspace")
 manifest_path=OUT/"manifest.json";manifest=json.loads(manifest_path.read_text(encoding="utf-8"))
 if not manifest.get("finalized"):raise RuntimeError("canonical dual-ABI payload is not finalized")
-env=os.environ.copy();env["JAVA_HOME"]=r"C:\Program Files\Android\Android Studio\jbr";env["ANDROID_HOME"]=r"C:\Users\Administrator\AppData\Local\Android\Sdk"
-argv=["cmd.exe","/d","/c",str(ROOT/"android/gradlew.bat"),":media-rife-jni:assembleRelease",":sample-player:assembleDebug","--offline","--console=plain","-Pmeguviz.compositionDir="+str(OUT)]
+env=os.environ.copy()
+if args.java_home:env["JAVA_HOME"]=str(args.java_home)
+elif not env.get("JAVA_HOME") and Path(r"C:\Program Files\Android\Android Studio\jbr").is_dir():
+    env["JAVA_HOME"]=r"C:\Program Files\Android\Android Studio\jbr"
+env["ANDROID_HOME"]=str((args.android_home or detect_sdk()).resolve())
+env.setdefault("ANDROID_SDK_ROOT",env["ANDROID_HOME"])
+argv=gradle_cmd(args.gradle,env.get("JAVA_HOME"))+[":media-rife-jni:assembleRelease",":sample-player:assembleDebug"]+([] if args.online else ["--offline"])+["--console=plain","-Pmeguviz.compositionDir="+str(OUT)]
 key="gradle-package-"+datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
 start=datetime.datetime.now(datetime.timezone.utc).isoformat();p=subprocess.run(argv,cwd=ROOT/"android",env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
 (OUT/(key+".stdout.txt")).write_bytes(p.stdout);(OUT/(key+".stderr.txt")).write_bytes(p.stderr)

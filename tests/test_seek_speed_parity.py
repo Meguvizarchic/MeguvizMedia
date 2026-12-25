@@ -12,13 +12,22 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 WORK = ROOT.parent
-DEFAULT_LEGACY_REPO = Path(r'D:\Bilibili_Innocent_Lab')
-DEFAULT_GRADLE_CACHE = Path(r'D:\Gradle\caches\modules-2\files-2.1')
-DEFAULT_JAVA = Path(r'C:\Program Files\Android\Android Studio\jbr\bin\java.exe')
+DEFAULT_LEGACY_REPO = Path(os.environ.get('MEGUVIZ_LEGACY_REPO', str(WORK / 'Bilibili_Innocent_Lab')))
+DEFAULT_GRADLE_CACHE = Path(os.environ.get('GRADLE_USER_HOME', str(Path.home() / '.gradle'))) / 'caches/modules-2/files-2.1'
+def _default_java():
+    if os.environ.get('JAVA_HOME'):
+        cand = Path(os.environ['JAVA_HOME']) / 'bin' / ('java.exe' if os.name == 'nt' else 'java')
+        if cand.is_file():
+            return cand
+    return Path(shutil.which('java') or 'java')
+
+
+DEFAULT_JAVA = _default_java()
 LEGACY_RELATIVE = Path('Bilibili_Innocent_Lab/app/src/main/java/com/Bilibili_Innocent_Lab/xposedmodule/hook/feature/interpolation')
 
 def sha(p): return hashlib.sha256(p.read_bytes()).hexdigest()

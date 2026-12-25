@@ -20,13 +20,23 @@ struct JniGuard {};
 #define JNIEXPORT
 #define JNICALL
 #define JNI(name) name
+#if defined(_WIN32)
+#ifndef SYS_gettid
 #define SYS_gettid 0
+#endif
+long syscall(long){return 42;}
+#else
+#include <sys/syscall.h>
+#include <unistd.h>
+#ifndef SYS_gettid
+#define SYS_gettid 0
+#endif
+#endif
 static int64_t clock_now=100;
 static int released=0,admission_success=-1;
 static MgcStatus domain_query_status=MGC_SUCCESS;
 static bool domain_lost=false;
 int64_t now(){return clock_now;}
-long syscall(long){return 42;}
 struct MgmFrame {};
 extern "C" {
 void mgm_frame_release(MgmFrame *f){if(f)++released;}
