@@ -9,7 +9,7 @@ option(MGM_ANDROID_STATIC_OPENMP "Use the locked static OpenMP runtime in the of
 option(MGM_ANDROID_SHARED_PLAN "Compile the optional shared GPU plan protocol in the official composition" ON)
 if(MGM_ANDROID_COMPOSITION)
   set(MGM_ANDROID_NCNN_LAYER_PROFILE "full" CACHE STRING "ncnn layer profile for the Android composition")
-  set_property(CACHE MGM_ANDROID_NCNN_LAYER_PROFILE PROPERTY STRINGS full rife46 rife46-arm64)
+  set_property(CACHE MGM_ANDROID_NCNN_LAYER_PROFILE PROPERTY STRINGS full rife46 rife46-arm64 rife422lite rife422lite-arm64)
   option(MGM_ANDROID_PACKED_RELOCATIONS "Use Android APS2 dynamic relocations on API 23 and later" ON)
   if(NOT ANDROID_STL STREQUAL "c++_static")
     message(FATAL_ERROR "Official middleware profile owns exactly one static STL closure")
@@ -25,8 +25,20 @@ if(MGM_ANDROID_COMPOSITION)
   set(MGC_ANDROID_STATIC_OPENMP ${MGM_ANDROID_STATIC_OPENMP} CACHE BOOL "" FORCE)
   set(MGR_ENABLE_SHARED_PLAN ${MGM_ANDROID_SHARED_PLAN})
   set(model_catalog "${MGM_RIFE_SOURCE}/models/catalog/rife46.manifest.json")
-  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${model_catalog}")
+  set(model_catalog_v422 "${MGM_RIFE_SOURCE}/models/catalog/rife422lite.manifest.json")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${model_catalog}" "${model_catalog_v422}")
   file(READ "${model_catalog}" MGM_MODEL_CATALOG)
+  file(READ "${model_catalog_v422}" MGM_MODEL_CATALOG_RIFE422LITE)
+  string(JSON v46_model_id GET "${MGM_MODEL_CATALOG}" model_id)
+  string(JSON v46_graph_size GET "${MGM_MODEL_CATALOG}" graph size_bytes)
+  string(JSON v46_graph_sha256 GET "${MGM_MODEL_CATALOG}" graph sha256)
+  string(JSON v46_weights_size GET "${MGM_MODEL_CATALOG}" weights size_bytes)
+  string(JSON v46_weights_sha256 GET "${MGM_MODEL_CATALOG}" weights sha256)
+  string(JSON v422_model_id GET "${MGM_MODEL_CATALOG_RIFE422LITE}" model_id)
+  string(JSON v422_graph_size GET "${MGM_MODEL_CATALOG_RIFE422LITE}" graph size_bytes)
+  string(JSON v422_graph_sha256 GET "${MGM_MODEL_CATALOG_RIFE422LITE}" graph sha256)
+  string(JSON v422_weights_size GET "${MGM_MODEL_CATALOG_RIFE422LITE}" weights size_bytes)
+  string(JSON v422_weights_sha256 GET "${MGM_MODEL_CATALOG_RIFE422LITE}" weights sha256)
   set(MGC_NCNN_LAYER_MANIFEST "")
   set(effective_layer_profile "${MGM_ANDROID_NCNN_LAYER_PROFILE}")
   if(MGM_ANDROID_NCNN_LAYER_PROFILE STREQUAL "rife46-arm64")
@@ -35,14 +47,30 @@ if(MGM_ANDROID_COMPOSITION)
     else()
       set(effective_layer_profile "full")
     endif()
+  elseif(MGM_ANDROID_NCNN_LAYER_PROFILE STREQUAL "rife422lite-arm64")
+    if(ANDROID_ABI STREQUAL "arm64-v8a")
+      set(effective_layer_profile "rife422lite")
+    else()
+      set(effective_layer_profile "full")
+    endif()
   endif()
+  set(MGM_RIFE422LITE_COMPILED "true")
   if(effective_layer_profile STREQUAL "rife46")
     set(MGC_NCNN_LAYER_MANIFEST "${MGM_RIFE_SOURCE}/models/catalog/rife46.ncnn-layers.json")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${MGC_NCNN_LAYER_MANIFEST}")
     file(READ "${MGC_NCNN_LAYER_MANIFEST}" layer_manifest)
     string(JSON layer_graph GET "${layer_manifest}" model_graph_sha256)
-    string(JSON catalog_graph GET "${MGM_MODEL_CATALOG}" graph sha256)
-    if(NOT layer_graph STREQUAL catalog_graph)
+    if(NOT layer_graph STREQUAL v46_graph_sha256)
       message(FATAL_ERROR "RIFE46 ncnn layers do not match the locked model graph")
+    endif()
+    set(MGM_RIFE422LITE_COMPILED "false")
+  elseif(effective_layer_profile STREQUAL "rife422lite")
+    set(MGC_NCNN_LAYER_MANIFEST "${MGM_RIFE_SOURCE}/models/catalog/rife422lite.ncnn-layers.json")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${MGC_NCNN_LAYER_MANIFEST}")
+    file(READ "${MGC_NCNN_LAYER_MANIFEST}" layer_manifest)
+    string(JSON layer_graph GET "${layer_manifest}" model_graph_sha256)
+    if(NOT layer_graph STREQUAL v422_graph_sha256)
+      message(FATAL_ERROR "RIFE422-lite ncnn layers do not match the locked model graph")
     endif()
   elseif(NOT effective_layer_profile STREQUAL "full")
     message(FATAL_ERROR "Unsupported Android ncnn layer profile: ${MGM_ANDROID_NCNN_LAYER_PROFILE}")
@@ -50,7 +78,27 @@ if(MGM_ANDROID_COMPOSITION)
   add_subdirectory("${MGM_COMPUTE_SOURCE}" compute)
   add_subdirectory("${MGM_RIFE_SOURCE}" rife)
   add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../.." media)
-  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/model_catalog.h" "#pragma once\ninline constexpr const char *mgm_model_catalog=R\"mgm(${MGM_MODEL_CATALOG})mgm\";\n")
+  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/model_catalog.h"
+    "#pragma once\n"
+    "#include <cstddef>\n"
+    "#include <cstdint>\n"
+    "inline constexpr const char *mgm_model_catalog=R\"mgm(${MGM_MODEL_CATALOG})mgm\";\n"
+    "inline constexpr const char *mgm_model_catalog_rife422lite=R\"mgm(${MGM_MODEL_CATALOG_RIFE422LITE})mgm\";\n"
+    "inline constexpr bool mgm_rife422lite_compiled=${MGM_RIFE422LITE_COMPILED};\n"
+    "struct MgmCatalogEntry {\n"
+    "    const char *model_id;\n"
+    "    const char *manifest_json;\n"
+    "    uint64_t graph_size;\n"
+    "    const char *graph_sha256;\n"
+    "    uint64_t weights_size;\n"
+    "    const char *weights_sha256;\n"
+    "    bool supported;\n"
+    "};\n"
+    "inline constexpr MgmCatalogEntry mgm_model_catalogs[] = {\n"
+    "    {\"${v46_model_id}\", mgm_model_catalog, ${v46_graph_size}ULL, \"${v46_graph_sha256}\", ${v46_weights_size}ULL, \"${v46_weights_sha256}\", true},\n"
+    "    {\"${v422_model_id}\", mgm_model_catalog_rife422lite, ${v422_graph_size}ULL, \"${v422_graph_sha256}\", ${v422_weights_size}ULL, \"${v422_weights_sha256}\", mgm_rife422lite_compiled},\n"
+    "};\n"
+    "inline constexpr size_t mgm_model_catalog_count = sizeof(mgm_model_catalogs) / sizeof(mgm_model_catalogs[0]);\n")
   add_library(meguviz_media_rife_ncnn SHARED identity_jni.cpp frame_jni.cpp android_jni.cpp planner_jni.cpp cadence_jni.cpp)
   # The protocol remains disabled at runtime unless the host opts in.
   if(MGM_ANDROID_SHARED_PLAN)

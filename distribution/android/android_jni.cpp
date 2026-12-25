@@ -26,7 +26,7 @@
 #include <time.h>
 #include <sys/syscall.h>
 #include <unistd.h>
-MgcStatus mgm_jni_create_ahb_effect(jlong,uint32_t,uint32_t,MgcDomain **,MgmEffect **,MgmEffectApi *,std::string *);
+MgcStatus mgm_jni_create_ahb_effect(jlong,uint32_t,uint32_t,MgcDomain **,MgmEffect **,MgmEffectApi *,std::string *,std::string *);
 namespace {
 using JniGuards=MgmCreationGuards<>;
 using JniGuard=JniGuards::Handle;
@@ -78,7 +78,7 @@ enum AsyncStage { ASYNC_RESERVED=0,ASYNC_PLANNING=1,ASYNC_PLAN_READY=2,ASYNC_GL_
 struct Session {
     std::thread::id thread=std::this_thread::get_id();
     uint64_t thread_token=mgm_thread_token();
-    std::atomic<MgmAndroidSession*> platform{nullptr};MgcRuntime *runtime=nullptr;MgcDomain *domain=nullptr;MgmEffect *effect=nullptr;MgmEffectApi api{};bool identity=false;std::string execution_info;JniGuard code_guard;std::atomic<uint64_t> platform_reservation{0};
+    std::atomic<MgmAndroidSession*> platform{nullptr};MgcRuntime *runtime=nullptr;MgcDomain *domain=nullptr;MgmEffect *effect=nullptr;MgmEffectApi api{};bool identity=false;std::string execution_info,model_id;JniGuard code_guard;std::atomic<uint64_t> platform_reservation{0};
     struct Job {uint64_t epoch;int64_t start,deadline;bool cancelled;uint64_t retired_ns=0;MgmEvent input_identity{};};
     struct Ready {
         uint64_t job=0,epoch=0;MgcStatus status=MGC_INTERNAL_ERROR;MgmFrame *output=nullptr;
@@ -339,7 +339,7 @@ static jint create_android_prepared(JNIEnv *env,jlong engine,jint width,jint hei
             status=MGC_OUT_OF_MEMORY;
         }else{
         receipt_written=true;
-        if(engine){status=mgm_jni_create_ahb_effect(engine,width,height,&s->domain,&s->effect,&s->api,&s->execution_info);}
+        if(engine){status=mgm_jni_create_ahb_effect(engine,width,height,&s->domain,&s->effect,&s->api,&s->execution_info,&s->model_id);}
         else{s->identity=true;MgcRuntimeDesc rd{};rd.header=MGC_HEADER_INIT(MgcRuntimeDesc);rd.provider=MGC_PROVIDER_NCNN_VULKAN;rd.memory_budget_bytes=identity_budget(width,height,capacity);
             status=mgc_runtime_create(&rd,&s->runtime);if(!status){MgcDomainDesc dd{};dd.header=MGC_HEADER_INIT(MgcDomainDesc);status=mgc_domain_acquire(s->runtime,&dd,&s->domain);}
             if(!status)status=mgm_identity_effect_create(s->domain,&s->effect,&s->api);}
@@ -400,7 +400,7 @@ extern "C" JNIEXPORT jint JNICALL JNI(androidAsyncPreparePlan)(JNIEnv* env,jclas
         else if(s->async_cancel.load(std::memory_order_acquire))status=MGC_CANCELLED;
         else{s->sync_mode=path==MGM_ANDROID_AHB_GPU_SYNC?1:0;s->api.header=MGC_HEADER_INIT(MgmEffectApi);
             s->async_width=width;s->async_height=height;s->async_source_width=source_width;s->async_source_height=source_height;s->async_capacity=capacity;s->async_path=path;s->async_admission=admission;
-            if(engine)status=mgm_jni_create_ahb_effect(engine,width,height,&s->domain,&s->effect,&s->api,&s->execution_info);
+            if(engine)status=mgm_jni_create_ahb_effect(engine,width,height,&s->domain,&s->effect,&s->api,&s->execution_info,&s->model_id);
             else{s->identity=true;MgcRuntimeDesc rd{};rd.header=MGC_HEADER_INIT(MgcRuntimeDesc);rd.provider=MGC_PROVIDER_NCNN_VULKAN;rd.memory_budget_bytes=identity_budget(width,height,capacity);
                 status=mgc_runtime_create(&rd,&s->runtime);if(!status){MgcDomainDesc dd{};dd.header=MGC_HEADER_INIT(MgcDomainDesc);status=mgc_domain_acquire(s->runtime,&dd,&s->domain);}
                 if(!status)status=mgm_identity_effect_create(s->domain,&s->effect,&s->api);}}
@@ -487,6 +487,7 @@ extern "C" JNIEXPORT jint JNICALL JNI(androidAsyncRetirementStatus)(JNIEnv*,jcla
 extern "C" JNIEXPORT jlongArray JNICALL JNI(androidCreate)(JNIEnv *env,jclass,jlong,jint,jint,jint,jint,jboolean){return values(env,{MGC_UNSUPPORTED_ABI,0});}
 extern "C" JNIEXPORT jlongArray JNICALL JNI(androidCreateWithSource)(JNIEnv *env,jclass,jlong,jint,jint,jint,jint,jint,jint,jboolean){return values(env,{MGC_UNSUPPORTED_ABI,0});}
 extern "C" JNIEXPORT jstring JNICALL JNI(androidExecutionInfo)(JNIEnv *env,jclass,jlong id){auto s=acquire(id);return env->NewStringUTF(s?s->execution_info.c_str():"");}
+extern "C" JNIEXPORT jstring JNICALL JNI(androidModelId)(JNIEnv *env,jclass,jlong id){auto s=acquire(id);return (s&&!s->model_id.empty())?env->NewStringUTF(s->model_id.c_str()):nullptr;}
 extern "C" JNIEXPORT jlongArray JNICALL JNI(androidFrameJobObservation)(JNIEnv *env,jclass,jlong id,jlong frame_id){
     auto s=acquire(id);if(!s)return values(env,{MGC_INVALID_ARGUMENT});
     auto f=frame(*s,frame_id);if(!f)return values(env,{MGC_INVALID_ARGUMENT});

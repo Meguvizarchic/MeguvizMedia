@@ -40,12 +40,16 @@ FrameGenerationProfile profile = new FrameGenerationProfile(
     sourcePeriodNs, displayPeriodNs, midpointBudgetNs);
 
 // 若启用 RIFE：先在 EGL owner 上调用 preparedRife.probe() 并通过画质/预算检查
+// 多模型场景（如 rife-v4.22-lite vs rife-v4.6）建议绑定 modelId，并可通过
+// MediaNative.frameConfigureEx / OPT_RIFE_V422_RECOMMENDED 与 selectRifeForLowestLatency 择优；
+// 使用缩减层构建时，部署 rife-v4.22-lite 需选择 rife422lite / rife422lite-arm64 或 full 层配置。
 FrameGenerationProfile.Qualification rifeQual =
-    profile.qualifyRife(procW, procH, AndroidMediaSession.AHB_HOST_WAIT, 4, measuredRifeP95Ns);
+    profile.qualifyRife(procW, procH, AndroidMediaSession.AHB_HOST_WAIT, 8, measuredRifeP95Ns,
+        MediaNative.MODEL_RIFE_V4_22_LITE);
 FrameGenerationProfile.Qualification qcomQual =
     profile.qualify(FrameGenerationProfile.Backend.QCOM_AHB, measuredQcomP95Ns);
 
-FrameGenerationProfile.Qualification chosenRife = profile.selectRife(rifeQual);
+FrameGenerationProfile.Qualification chosenRife = profile.selectRifeForLowestLatency(rifeQual);
 FrameGenerationSession session = FrameGenerationSession.openQualified(
     profile, chosenRife, preparedRife, qcomQual);
 // 关键所有权规则：仅当 session != null && session.backend() == Backend.RIFE 时才接管 preparedRife！

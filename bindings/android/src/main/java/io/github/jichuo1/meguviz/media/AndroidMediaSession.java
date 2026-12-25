@@ -29,6 +29,7 @@ public final class AndroidMediaSession implements AutoCloseable {
     private final HostBridge host;
     private final int width, height, sourceWidth, sourceHeight, path;
     private final boolean modelBacked;
+    private final String modelId;
     private boolean ahbProbePassed;
     private long handle, epoch = 1;
     private boolean paused;
@@ -297,6 +298,12 @@ public final class AndroidMediaSession implements AutoCloseable {
         this.sourceHeight = sourceHeight;
         this.path = path;
         this.modelBacked = modelBacked;
+        String resolvedModelId = null;
+        if (modelBacked) {
+            try { resolvedModelId = MediaNative.androidModelIdSafe(existingHandle); }
+            catch (Throwable ignored) { resolvedModelId = null; }
+        }
+        this.modelId = resolvedModelId;
     }
 
     public AndroidMediaSession(long loadedEngine, int width, int height, int poolCapacity,
@@ -320,10 +327,15 @@ public final class AndroidMediaSession implements AutoCloseable {
         PendingCreation attempt = new PendingCreation();
         pendingCreation.set(attempt);
         boolean committed = false;
+        String resolvedModelId = null;
         try {
             int status = MediaNative.androidCreatePrepared(loadedEngine, width, height, sourceWidth, sourceHeight,
                 poolCapacity, path, deadlineAdmission, attempt.receipt);
             check(status); handle = attempt.receipt[1]; committed = true;
+            if (modelBacked) {
+                try { resolvedModelId = MediaNative.androidModelIdSafe(handle); }
+                catch (Throwable ignored) { resolvedModelId = null; }
+            }
         } finally {
             if (committed) pendingCreation.remove();
             else {
@@ -332,6 +344,7 @@ public final class AndroidMediaSession implements AutoCloseable {
             }
             requestRetirementSafely();
         }
+        this.modelId = resolvedModelId;
     }
     /** Independent model-free client for the same OES/AHB/GLES content bridge. */
     public static AndroidMediaSession identity(int width, int height, int poolCapacity, int path, HostBridge host) {
@@ -390,10 +403,13 @@ public final class AndroidMediaSession implements AutoCloseable {
 
     boolean matchesRifeQualification(FrameGenerationProfile.Qualification qualification) {
         owner();
+        if (qualification.modelId != null && !qualification.modelId.equals(this.modelId)) return false;
         return modelBacked && ahbProbePassed && path == qualification.rifePath
             && width == qualification.rifeWidth && height == qualification.rifeHeight
             && sourceWidth == qualification.profile.width && sourceHeight == qualification.profile.height;
     }
+    /** Immutable catalog model ID captured when this session was created, or null for identity/older DSOs. */
+    public String modelId() { return modelId; }
     /** Actual immutable RGBA8 plan JSON, or an empty string if unavailable
      * (including model-free identity sessions). This is not per-job data. */
     public String executionInfo() { owner(); return MediaNative.androidExecutionInfo(handle); }

@@ -21,6 +21,33 @@ import java.util.Set;
 
 /** Stable JNI owner. The host explicitly loads and attaches the matching DSO. */
 public final class MediaNative {
+    public static final String MODEL_RIFE_V4_6 = "rife-v4.6";
+    public static final String MODEL_RIFE_V4_22_LITE = "rife-v4.22-lite";
+
+    public static final int PRECISION_FP32_REFERENCE = 1;
+    public static final int PRECISION_LEGACY_FP16 = 2;
+    public static final int PRECISION_VULKAN_FP32_LEGACY = 3;
+    public static final int PRECISION_CPU_FP16_LEGACY = 4;
+    public static final int PRECISION_VULKAN_FP16_STORAGE_FP32_MATH = 5;
+
+    public static final int EXECUTION_ADAPTIVE_FLOW = 1;
+    public static final int EXECUTION_SEPARATE_WARP = 4;
+    public static final int EXECUTION_RAW_GPU_INPUT = 8;
+    public static final int EXECUTION_GPU_IO_DISABLED = 16;
+
+    public static final int GUARD_STATIC_DETAIL = 1;
+    public static final int GUARD_MOTION = 2;
+
+    public static final int OPT_PRUNE_UNUSED_TAIL = 1;
+    public static final int OPT_DIRECT_REDUCED_INPUT = 2;
+    public static final int OPT_FUSE_ADD_LEAKY = 4;
+    public static final int OPT_FOLD_CONV_BETA = 8;
+    public static final int OPT_PRUNE_IDENTITY_OPS = 16;
+    /** Recommended Vulkan reduced-scale optimization mask for rife-v4.22-lite. */
+    public static final int OPT_RIFE_V422_RECOMMENDED =
+        OPT_PRUNE_UNUSED_TAIL | OPT_DIRECT_REDUCED_INPUT | OPT_FUSE_ADD_LEAKY
+        | OPT_FOLD_CONV_BETA | OPT_PRUNE_IDENTITY_OPS;
+
     private MediaNative() {}
     private static volatile boolean frameRetirementWakePending;
     private static synchronized void requestFrameRetirementSafely() {
@@ -68,6 +95,43 @@ public final class MediaNative {
     }
     private static native int frameSetSharedPlanPolicyNative(long handle, int policy);
     public static native int frameConfigure(long handle, int flags);
+    /** Explicit plan configuration supporting mixed Vulkan FP16-storage/FP32-math
+     * (PRECISION_VULKAN_FP16_STORAGE_FP32_MATH) and flowScale 1/2/4/6/8.
+     * Older DSOs without this additive symbol report UNSUPPORTED (2). */
+    public static int frameConfigureEx(long handle, int precisionProfile, int flowScale,
+                                       int executionFlags, int guardFlags) {
+        try { return frameConfigureExNative(handle, precisionProfile, flowScale, executionFlags, guardFlags); }
+        catch (LinkageError missing) { return 2; }
+    }
+    private static native int frameConfigureExNative(long handle, int precisionProfile, int flowScale,
+                                                     int executionFlags, int guardFlags);
+    /** Loaded catalog model ID for this engine, or empty string when unloaded, busy, or on older DSOs. */
+    public static String frameLoadedModelId(long handle) {
+        try {
+            String id = frameLoadedModelIdNative(handle);
+            return id == null ? "" : id;
+        } catch (LinkageError missing) { return ""; }
+    }
+    private static native String frameLoadedModelIdNative(long handle);
+    /** Catalog model IDs supported by the compiled layer profile of this DSO.
+     * Returns an empty array when no RIFE-capable native library is attached. */
+    public static String[] frameSupportedModels() {
+        if (!MediaRuntime.isAttached()) return new String[0];
+        try {
+            String[] models = frameSupportedModelsNative();
+            return models == null ? new String[0] : models;
+        } catch (LinkageError missing) {
+            // Distinguish older RIFE DSOs (which export frameDeviceLossStatus)
+            // from identity-only DSOs (which omit frame_jni.cpp entirely).
+            try {
+                frameDeviceLossStatus(0);
+                return new String[]{MODEL_RIFE_V4_6};
+            } catch (LinkageError noRife) {
+                return new String[0];
+            }
+        }
+    }
+    private static native String[] frameSupportedModelsNative();
     /** Raw domain status: 0 means no loss observed, -11 means device lost;
      * other negative values mean the query could not establish the state. */
     public static native int frameDeviceLossStatus(long handle);
@@ -78,8 +142,9 @@ public final class MediaNative {
      * Absent, failed, endpoint or partially observed work never reports elapsed.
      * These are command intervals, not shader busy time or utilization. */
     public static native long[] frameLastGpuMeasurement(long handle);
-    /** Existing RIFE optimizations only: 1 tail prune, 2 direct reduced input,
-     * 4 Add+LeakyReLU. Zero preserves the default legacy execution profile. */
+    /** RIFE graph/input optimization bitmask: 1 tail prune, 2 direct reduced input,
+     * 4 Add+LeakyReLU, 8 Conv+beta fold, 16 identity op prune.
+     * Zero preserves the default legacy execution profile. */
     public static native int frameSetOptimizationFlags(long handle, int flags);
     /** Configure before model load, or on a worker after draining old work.
      * A loaded engine creates a new immutable plan and keeps the old plan if
@@ -282,6 +347,11 @@ public final class MediaNative {
     static native int androidAsyncCancel(long receipt);
     static native int androidAsyncRetirementStatus(long receipt);
     static native String androidExecutionInfo(long session);
+    static native String androidModelId(long session);
+    static String androidModelIdSafe(long session) {
+        try { return androidModelId(session); }
+        catch (LinkageError missing) { return null; }
+    }
     static native long[] androidFrameJobObservation(long session, long frame);
     static native long[] androidProbe(long session);
     static native long[] androidCapture(long session, int oesTexture, float[] transform, long sourceId, long epoch, long ptsUs, int primaries, int matrix);

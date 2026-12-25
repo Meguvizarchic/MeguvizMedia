@@ -63,6 +63,14 @@ struct Engine {
     // Access after publication only through atomic shared_ptr operations.
     std::shared_ptr<MgcDomain> device_status_domain;
     std::mutex mutex;uint64_t max_pixels=0,sequence=0;int backend=0,threads=1,flags=0;bool motion=true,plan_dirty=false;
+    bool has_explicit_config=false;
+    uint32_t precision_profile=0,flow_scale=1,execution_flags=0,guard_flags=0;
+    std::string loaded_model_id;
+    bool gpu_io()const {
+        if(!backend)return false;
+        if(has_explicit_config)return !(execution_flags&MGR_EXECUTION_GPU_IO_DISABLED);
+        return (flags&8)!=0;
+    }
     std::atomic<bool> closing{false},creating{false};
     // 0 legacy, 1 reserved, 2 starting, 3 started or canceled, 4 failed start.
     std::atomic<int> reservation_state{0};
@@ -126,7 +134,7 @@ struct Engine {
         if(session){auto status=mgr_drain(session,0);if(status)return status;status=mgr_session_close(session);if(status)return status;session=nullptr;}
         mgr_plan_release(plan);plan=nullptr;input_cache.clear();
         if(backend&&domain){auto status=mgr_uploads_poll(domain,0);if(status)return status;}
-        shaders.reset();mgr_model_release(model);model=nullptr;
+        shaders.reset();mgr_model_release(model);model=nullptr;loaded_model_id.clear();
         std::atomic_store(&device_status_domain,std::shared_ptr<MgcDomain>{});
         if(domain){mgc_domain_release(domain);domain=nullptr;}
         if(runtime){auto status=mgc_runtime_close(runtime);if(status)return status;mgc_runtime_release(runtime);runtime=nullptr;}
@@ -136,11 +144,18 @@ struct Engine {
     MgrPlanDesc describe_plan(uint32_t format,uint32_t width,uint32_t height,bool dynamic,
                               uint32_t optimizations,const std::shared_ptr<ShaderConfiguration>& shader_config)const {
         MgrPlanDesc d{};d.header=MGC_HEADER_INIT(MgrPlanDesc);d.width=width;d.height=height;d.input_format=format;
-        d.precision_profile=!backend?(flags&1?MGR_PRECISION_CPU_FP16_LEGACY:MGR_PRECISION_FP32_REFERENCE):(flags&1?MGR_PRECISION_LEGACY_FP16:MGR_PRECISION_VULKAN_FP32_LEGACY);
-        d.flow_scale=(flags&6)==6?8:(flags&4?4:(flags&2?2:1));d.guard_flags=(flags&16?MGR_GUARD_STATIC_DETAIL:0)|(motion&&backend?MGR_GUARD_MOTION:0);
-        d.execution_flags=(dynamic?MGR_EXECUTION_DYNAMIC_SHAPE:0)|(flags&128?MGR_EXECUTION_ADAPTIVE_FLOW:0)|
-            (!(flags&32)&&d.flow_scale>1?MGR_EXECUTION_SEPARATE_WARP:0)|(flags&64?MGR_EXECUTION_RAW_GPU_INPUT:0);
-        if(backend&&!(flags&8))d.execution_flags|=MGR_EXECUTION_GPU_IO_DISABLED;
+        if(has_explicit_config) {
+            d.precision_profile=precision_profile;
+            d.flow_scale=flow_scale;
+            d.guard_flags=(guard_flags&~MGR_GUARD_MOTION)|(motion&&backend?MGR_GUARD_MOTION:0);
+            d.execution_flags=(dynamic?MGR_EXECUTION_DYNAMIC_SHAPE:0)|execution_flags;
+        } else {
+            d.precision_profile=!backend?(flags&1?MGR_PRECISION_CPU_FP16_LEGACY:MGR_PRECISION_FP32_REFERENCE):(flags&1?MGR_PRECISION_LEGACY_FP16:MGR_PRECISION_VULKAN_FP32_LEGACY);
+            d.flow_scale=(flags&6)==6?8:(flags&4?4:(flags&2?2:1));d.guard_flags=(flags&16?MGR_GUARD_STATIC_DETAIL:0)|(motion&&backend?MGR_GUARD_MOTION:0);
+            d.execution_flags=(dynamic?MGR_EXECUTION_DYNAMIC_SHAPE:0)|(flags&128?MGR_EXECUTION_ADAPTIVE_FLOW:0)|
+                (!(flags&32)&&d.flow_scale>1?MGR_EXECUTION_SEPARATE_WARP:0)|(flags&64?MGR_EXECUTION_RAW_GPU_INPUT:0);
+            if(backend&&!(flags&8))d.execution_flags|=MGR_EXECUTION_GPU_IO_DISABLED;
+        }
         d.max_pixels=max_pixels;d.num_threads=threads;d.optimization_flags=optimizations;
         if(shader_config){d.shaderpack=shader_config->pack;d.shader_bindings=shader_config->bindings.data();d.shader_binding_count=uint32_t(shader_config->bindings.size());}
         return d;
@@ -322,7 +337,35 @@ extern "C" JNIEXPORT jint JNICALL JNI(frameDeviceLossStatus)(JNIEnv*,jclass,jlon
     const auto status=mgc_domain_state(domain.get(),&state);
     return status?status:state.lost?MGC_DEVICE_LOST:MGC_SUCCESS;
 }
-extern "C" JNIEXPORT jint JNICALL JNI(frameConfigure)(JNIEnv*,jclass,jlong id,jint flags){auto e=acquire(id);if(!e)return NOT_LOADED;MGR_JNI_OBSERVE(e->begin_observation();)if(flags&~255)return INVALID;std::unique_lock<std::mutex> lock(e->mutex,std::try_to_lock);if(!lock||e->closing.load())return BUSY;MGR_JNI_OBSERVE(e->begin_observation();)const int flow=(flags&6)==6?8:(flags&4?4:(flags&2?2:1));if(!e->backend&&(flow!=1||(flags&8)||(flags&128)))return UNSUPPORTED;if((flags&128)&&flow!=4)return INVALID;e->clear_plan();mgr_model_release(e->model);e->model=nullptr;e->flags=flags;e->clear_shared_policy();return OK;}
+extern "C" JNIEXPORT jint JNICALL JNI(frameConfigure)(JNIEnv*,jclass,jlong id,jint flags){auto e=acquire(id);if(!e)return NOT_LOADED;MGR_JNI_OBSERVE(e->begin_observation();)if(flags&~255)return INVALID;std::unique_lock<std::mutex> lock(e->mutex,std::try_to_lock);if(!lock||e->closing.load())return BUSY;MGR_JNI_OBSERVE(e->begin_observation();)const int flow=(flags&6)==6?8:(flags&4?4:(flags&2?2:1));if(!e->backend&&(flow!=1||(flags&8)||(flags&128)))return UNSUPPORTED;if((flags&128)&&flow!=4)return INVALID;e->clear_plan();mgr_model_release(e->model);e->model=nullptr;e->loaded_model_id.clear();e->flags=flags;if(e->has_explicit_config){e->has_explicit_config=false;e->motion=true;}e->clear_shared_policy();return OK;}
+extern "C" JNIEXPORT jint JNICALL JNI(frameConfigureExNative)(JNIEnv*,jclass,jlong id,jint precision_profile,jint flow_scale,jint execution_flags,jint guard_flags){
+    auto e=acquire(id);if(!e)return NOT_LOADED;
+    if(precision_profile<MGR_PRECISION_FP32_REFERENCE||precision_profile>MGR_PRECISION_VULKAN_FP16_STORAGE_FP32_MATH)return INVALID;
+    if(flow_scale!=1&&flow_scale!=2&&flow_scale!=4&&flow_scale!=6&&flow_scale!=8)return INVALID;
+    if(execution_flags<0||(execution_flags&~31)||(execution_flags&MGR_EXECUTION_DYNAMIC_SHAPE))return INVALID;
+    if(guard_flags<0||(guard_flags&~3))return INVALID;
+    if((execution_flags&MGR_EXECUTION_ADAPTIVE_FLOW)&&flow_scale!=4)return INVALID;
+    if((execution_flags&MGR_EXECUTION_RAW_GPU_INPUT)&&(flow_scale==1||(execution_flags&MGR_EXECUTION_SEPARATE_WARP)))return INVALID;
+    if((execution_flags&MGR_EXECUTION_GPU_IO_DISABLED)&&((execution_flags&MGR_EXECUTION_RAW_GPU_INPUT)||(guard_flags&MGR_GUARD_STATIC_DETAIL)))return INVALID;
+    std::unique_lock<std::mutex> lock(e->mutex,std::try_to_lock);if(!lock||e->closing.load())return BUSY;
+    const bool cpu_profile=precision_profile==MGR_PRECISION_FP32_REFERENCE||precision_profile==MGR_PRECISION_CPU_FP16_LEGACY;
+    if(cpu_profile!=(!e->backend))return UNSUPPORTED;
+    if(!e->backend&&(flow_scale!=1||guard_flags!=0||execution_flags!=0))return UNSUPPORTED;
+    constexpr uint32_t vulkan_reduced_opts=MGR_OPT_PRUNE_UNUSED_TAIL|MGR_OPT_DIRECT_REDUCED_INPUT|MGR_OPT_FUSE_ADD_LEAKY;
+    if(((e->optimization_flags&vulkan_reduced_opts)&&flow_scale==1)||
+       ((e->optimization_flags&MGR_OPT_DIRECT_REDUCED_INPUT)&&(execution_flags&MGR_EXECUTION_SEPARATE_WARP))||
+       ((execution_flags&MGR_EXECUTION_GPU_IO_DISABLED)&&((e->optimization_flags&MGR_OPT_DIRECT_REDUCED_INPUT)||e->shaders)))return INVALID;
+    MGR_JNI_OBSERVE(e->begin_observation();)
+    e->clear_plan();mgr_model_release(e->model);e->model=nullptr;e->loaded_model_id.clear();
+    e->has_explicit_config=true;
+    e->precision_profile=uint32_t(precision_profile);
+    e->flow_scale=uint32_t(flow_scale);
+    e->execution_flags=uint32_t(execution_flags);
+    e->guard_flags=uint32_t(guard_flags);
+    e->motion=(guard_flags&MGR_GUARD_MOTION)!=0;
+    e->clear_shared_policy();
+    return OK;
+}
 // Additive optional protocol: older DSOs do not export these names.
 extern "C" JNIEXPORT jint JNICALL JNI(frameSharedPlanProtocolVersionNative)(JNIEnv*,jclass){
 #if defined(MGM_EXPERIMENTAL_SHARED_PLAN)
@@ -337,7 +380,7 @@ extern "C" JNIEXPORT jint JNICALL JNI(frameSetSharedPlanPolicyNative)(JNIEnv*,jc
     std::unique_lock<std::mutex> lock(e->mutex,std::try_to_lock);if(!lock||e->closing.load())return BUSY;
 #if defined(MGM_EXPERIMENTAL_SHARED_PLAN)
     if(e->model||e->plan||e->session)return BUSY;
-    if(policy&&(!e->backend||!(e->flags&8)))return UNSUPPORTED;
+    if(policy&&(!e->backend||!e->gpu_io()))return UNSUPPORTED;
     e->shared_plan_requested=policy!=0;return OK;
 #else
     return policy?UNSUPPORTED:OK;
@@ -356,8 +399,10 @@ extern "C" JNIEXPORT jlongArray JNICALL JNI(frameLastGpuMeasurement)(JNIEnv* env
     if(result)env->SetLongArrayRegion(result,0,jsize(value.size()),value.data());return result;
 }
 extern "C" JNIEXPORT jint JNICALL JNI(frameSetOptimizationFlags)(JNIEnv*,jclass,jlong id,jint flags){
-    auto e=acquire(id);if(!e)return NOT_LOADED;MGR_JNI_OBSERVE(e->begin_observation();)if(flags<0||(flags&~7))return INVALID;
-    std::unique_lock<std::mutex> lock(e->mutex,std::try_to_lock);if(!lock||e->closing.load())return BUSY;MGR_JNI_OBSERVE(e->begin_observation();)if(flags&&!e->backend)return UNSUPPORTED;
+    auto e=acquire(id);if(!e)return NOT_LOADED;MGR_JNI_OBSERVE(e->begin_observation();)if(flags<0||(flags&~31))return INVALID;
+    std::unique_lock<std::mutex> lock(e->mutex,std::try_to_lock);if(!lock||e->closing.load())return BUSY;MGR_JNI_OBSERVE(e->begin_observation();)
+    constexpr uint32_t vulkan_only_opts=MGR_OPT_PRUNE_UNUSED_TAIL|MGR_OPT_DIRECT_REDUCED_INPUT|MGR_OPT_FUSE_ADD_LEAKY;
+    if((uint32_t(flags)&vulkan_only_opts)&&!e->backend)return UNSUPPORTED;
     try{return code(e->reconfigure(uint32_t(flags),e->shaders));}catch(...){return ALLOCATION_FAILED;}
 }
 extern "C" JNIEXPORT jint JNICALL JNI(frameSetShaderpackBindings)(JNIEnv* env,jclass,jlong id,jbyteArray root,jbyteArray manifest,jbyteArray sdk,jintArray kernels,jbyteArray hashes){
@@ -389,8 +434,85 @@ extern "C" JNIEXPORT jint JNICALL JNI(frameSetShaderpackBindings)(JNIEnv* env,jc
         return code(e->reconfigure(e->optimization_flags,config));
     }catch(...){return ALLOCATION_FAILED;}
 }
-extern "C" JNIEXPORT jint JNICALL JNI(frameLoadNative)(JNIEnv *env,jclass,jlong id,jobject param,jobject weights){auto e=acquire(id);if(!e)return NOT_LOADED;MGR_JNI_OBSERVE(e->begin_observation();)std::unique_lock<std::mutex> lock(e->mutex,std::try_to_lock);if(!lock||e->closing.load())return BUSY;MGR_JNI_OBSERVE(e->begin_observation();)void *p=nullptr,*w=nullptr;uint64_t ps=0,ws=0;if(!direct(env,param,&p,ps)||!direct(env,weights,&w,ws))return INVALID;if(ps>1024*1024||ws>32*1024*1024)return MODEL_TOO_LARGE;try{e->clear_plan();mgr_model_release(e->model);e->model=nullptr;MgrModelDesc d{};d.header=MGC_HEADER_INIT(MgrModelDesc);d.manifest_utf8=reinterpret_cast<const uint8_t*>(mgm_model_catalog);d.manifest_size=std::strlen(mgm_model_catalog);d.graph_data=static_cast<const uint8_t*>(p);d.graph_size=ps;d.weights_data=static_cast<const uint8_t*>(w);d.weights_size=ws;d.graph_sha256=digest("724569596bcd1e7b9fa50455c604777ebed99746d2ef40aa86e31b5725f1053c");d.weights_sha256=digest("f334ed2260149ce0188a6dcf049844e8b0cdd912e01cbcfb63553157d2508958");MgcBuildInfo b{};b.header=MGC_HEADER_INIT(MgcBuildInfo);auto s=mgc_query_build_info(&b);if(s)return code(s);d.private_sdk_fingerprint=b.private_sdk_fingerprint;s=mgr_model_create(e->domain,&d,&e->model);if(s)return code(s);s=e->prepare();return s==MGC_MODEL_MISMATCH?MODEL_LOAD_FAILED:code(s);}catch(...){return ALLOCATION_FAILED;}}
+extern "C" JNIEXPORT jint JNICALL JNI(frameLoadNative)(JNIEnv *env,jclass,jlong id,jobject param,jobject weights){
+    auto e=acquire(id);if(!e)return NOT_LOADED;MGR_JNI_OBSERVE(e->begin_observation();)
+    std::unique_lock<std::mutex> lock(e->mutex,std::try_to_lock);if(!lock||e->closing.load())return BUSY;MGR_JNI_OBSERVE(e->begin_observation();)
+    void *p=nullptr,*w=nullptr;uint64_t ps=0,ws=0;if(!direct(env,param,&p,ps)||!direct(env,weights,&w,ws))return INVALID;
+    if(ps>1024*1024||ws>32*1024*1024)return MODEL_TOO_LARGE;
+    MgrModel *fresh_model=nullptr;
+    try{
+        MgcBuildInfo b{};b.header=MGC_HEADER_INIT(MgcBuildInfo);auto s=mgc_query_build_info(&b);if(s)return code(s);
+        bool any_size_match=false;
+        const MgmCatalogEntry *accepted=nullptr;
+        MgcStatus last_status=MGC_MODEL_MISMATCH;
+        for(size_t i=0;i<mgm_model_catalog_count;++i){
+            const auto &entry=mgm_model_catalogs[i];
+            if(entry.graph_size!=ps||entry.weights_size!=ws)continue;
+            any_size_match=true;
+            MgrModelDesc d{};d.header=MGC_HEADER_INIT(MgrModelDesc);
+            d.manifest_utf8=reinterpret_cast<const uint8_t*>(entry.manifest_json);
+            d.manifest_size=std::strlen(entry.manifest_json);
+            d.graph_data=static_cast<const uint8_t*>(p);d.graph_size=ps;
+            d.weights_data=static_cast<const uint8_t*>(w);d.weights_size=ws;
+            d.graph_sha256=digest(entry.graph_sha256);
+            d.weights_sha256=digest(entry.weights_sha256);
+            d.private_sdk_fingerprint=b.private_sdk_fingerprint;
+            last_status=mgr_model_create(e->domain,&d,&fresh_model);
+            if(last_status==MGC_SUCCESS){accepted=&entry;break;}
+        }
+        if(!any_size_match)return INVALID_MODEL;
+        if(!accepted)return code(last_status);
+        if(!accepted->supported){mgr_model_release(fresh_model);return UNSUPPORTED;}
+        std::string next_model_id(accepted->model_id);
+        e->clear_plan();
+        mgr_model_release(e->model);
+        e->model=fresh_model;
+        fresh_model=nullptr;
+        e->loaded_model_id=std::move(next_model_id);
+        s=e->prepare();
+        if(s){
+            e->clear_plan();
+            mgr_model_release(e->model);
+            e->model=nullptr;
+            e->loaded_model_id.clear();
+            return s==MGC_MODEL_MISMATCH?MODEL_LOAD_FAILED:code(s);
+        }
+        return OK;
+    }catch(...){
+        mgr_model_release(fresh_model);
+        return ALLOCATION_FAILED;
+    }
+}
 extern "C" JNIEXPORT jint JNICALL JNI(frameLoad)(JNIEnv *env,jclass cls,jlong id,jobject param,jobject weights){return JNI(frameLoadNative)(env,cls,id,param,weights);}
+extern "C" JNIEXPORT jstring JNICALL JNI(frameLoadedModelIdNative)(JNIEnv *env,jclass,jlong id){
+    try{
+        auto e=acquire(id);if(!e)return env->NewStringUTF("");
+        std::unique_lock<std::mutex> lock(e->mutex,std::try_to_lock);
+        if(!lock||!e->model)return env->NewStringUTF("");
+        std::string model_id=e->loaded_model_id;
+        lock.unlock();
+        return env->NewStringUTF(model_id.c_str());
+    }catch(...){return env->NewStringUTF("");}
+}
+extern "C" JNIEXPORT jobjectArray JNICALL JNI(frameSupportedModelsNative)(JNIEnv *env,jclass){
+    jsize count=0;
+    for(size_t i=0;i<mgm_model_catalog_count;++i)if(mgm_model_catalogs[i].supported)++count;
+    jclass string_cls=env->FindClass("java/lang/String");
+    if(!string_cls)return nullptr;
+    jobjectArray result=env->NewObjectArray(count,string_cls,nullptr);
+    env->DeleteLocalRef(string_cls);
+    if(!result)return nullptr;
+    jsize out_index=0;
+    for(size_t i=0;i<mgm_model_catalog_count;++i){
+        if(!mgm_model_catalogs[i].supported)continue;
+        jstring item=env->NewStringUTF(mgm_model_catalogs[i].model_id);
+        if(!item){env->DeleteLocalRef(result);return nullptr;}
+        env->SetObjectArrayElement(result,out_index++,item);
+        env->DeleteLocalRef(item);
+        if(env->ExceptionCheck()){env->DeleteLocalRef(result);return nullptr;}
+    }
+    return result;
+}
 extern "C" JNIEXPORT jint JNICALL JNI(frameProcess)(JNIEnv *env,jclass,jlong id,jobject left,jobject right,jobject output,jint width,jint height,jint ls,jint rs,jint os,jfloat alpha,jlong left_id,jlong right_id,jint flow){auto e=acquire(id);if(!e)return NOT_LOADED;MGR_JNI_OBSERVE(const uint64_t observationTicket=e->begin_observation();)std::unique_lock<std::mutex> lock(e->mutex,std::try_to_lock);if(!lock||e->closing.load())return BUSY;MGR_JNI_OBSERVE(const uint64_t observationGeneration=e->admit_observation(observationTicket);)e->last_kind=0;e->last_scale=0;e->last_worker_cpu=-1;e->gpu_measurement={};MGR_JNI_OBSERVE(e->observation_host={};e->observation={};e->observation.header=MGC_HEADER_INIT(MgrJobObservation);e->observation_left=left_id;e->observation_right=right_id;)for(auto &stage:e->stages)stage=0;if(!e->model)return NOT_LOADED;void *l=nullptr,*r=nullptr,*o=nullptr;uint64_t ln=0,rn=0,on=0;if(!direct(env,left,&l,ln)||!direct(env,right,&r,rn)||!direct(env,output,&o,on,true)||!shape(width,height,ls,ln)||!shape(width,height,rs,rn)||!shape(width,height,os,on)||uint64_t(width)*height>e->max_pixels||!mgm_detail::valid_alpha_float(alpha)||flow<0)return INVALID;
     try{if(e->plan_dirty){auto s=e->prepare();if(s)return code(s);}if(!e->session)return NOT_LOADED;std::shared_ptr<CachedInput> a,b;auto s=cached_input(*e,l,width,height,ls,left_id,a MGR_JNI_OBSERVE_ARG(e->observation_host[0]));if(s)return code(s);s=cached_input(*e,r,width,height,rs,right_id,b MGR_JNI_OBSERVE_ARG(e->observation_host[1]));if(s)return code(s);MgrRequest request{};request.header=MGC_HEADER_INIT(MgrRequest);request.request_id=++e->sequence;request.left=a->storage.lease;request.right=b->storage.lease;request.alpha=mgm_detail::alpha_from_float(alpha);request.flow_scale=flow;request.output.header=MGC_HEADER_INIT(MgrOutputSpec);request.output.width=width;request.output.height=height;request.output.format=MGC_FORMAT_RGB8;request.output.row_stride_bytes=uint64_t(width)*3;Completion c;MgcTicket *ticket=nullptr;mgc_lease_retain(a->storage.lease);mgc_lease_retain(b->storage.lease);s=mgr_submit(e->session,&request,complete,&c,nullptr,nullptr,&ticket);if(s!=MGC_ACCEPTED){mgc_lease_release(a->storage.lease);mgc_lease_release(b->storage.lease);return code(s);}s=mgr_drain(e->session,UINT64_MAX);mgc_ticket_release(ticket);if(s)return code(s);if(c.status)return code(c.status);MgrResultInfo result{};result.header=MGC_HEADER_INIT(MgrResultInfo);s=mgr_result_describe(c.result,&result);if(s||!result.algorithm_accepted||!result.output)return INVALID_OUTPUT;MGR_JNI_OBSERVE(const bool observationReady=mgr_result_observation(c.result,&e->observation)==MGC_SUCCESS;)void *data=nullptr;uint64_t capacity=0;s=mgc_lease_map(result.output,&data,&capacity);if(s)return code(s);MgcLeaseInfo info{};info.header=MGC_HEADER_INIT(MgcLeaseInfo);s=mgc_lease_info(result.output,&info);if(!s&&shape(width,height,int(info.row_stride_bytes),capacity)){for(int y=0;y<height;++y)std::memcpy(static_cast<uint8_t*>(o)+uint64_t(y)*os,static_cast<const uint8_t*>(data)+uint64_t(y)*info.row_stride_bytes,uint64_t(width)*3);}else s=MGC_INTERNAL_ERROR;mgc_lease_unmap(result.output);if(s)return INVALID_OUTPUT;e->last_worker_cpu=result.worker_cpu_observed?result.worker_cpu_ns:-1;e->last_kind=result.frame_kind==MGR_RESULT_INFERRED?1:(result.frame_kind==MGR_RESULT_ENDPOINT?2:0);e->last_scale=e->last_kind.load()==1?result.effective_flow_scale:0;e->capture_gpu_measurement(result);e->unreliable=result.unreliable_permille;e->patched=result.patched_tiles;e->histogram=result.histogram_permille;for(size_t i=0;i<3;++i)e->stages[i]=e->last_kind.load()==1?result.stage_ns[i]:0;MGR_JNI_OBSERVE(if(observationReady&&e->observation.request_id==request.request_id&&e->observation.frame_kind==result.frame_kind&&e->observation.request_id<=uint64_t(INT64_MAX)&&((result.frame_kind==MGR_RESULT_ENDPOINT&&e->observation.effective_flow_scale==0)||(result.frame_kind==MGR_RESULT_INFERRED&&e->observation.effective_flow_scale==result.effective_flow_scale)))e->publish_observation(observationGeneration);)return OK;}catch(...){return ALLOCATION_FAILED;}
 }
@@ -473,7 +595,7 @@ extern "C" JNIEXPORT jstring JNICALL JNI(frameExecutionInfo)(JNIEnv *env,jclass,
         // This short public JSON contains only fixed option keys, booleans and
         // integers. Java's own JSON implementation overlays per-job metadata;
         // Media never reaches into RIFE's private parser or ncnn objects.
-        std::string json(bytes,size);const jint kind=e->last_kind.load(),scale=e->last_scale.load();const jlong worker_cpu=e->last_worker_cpu.load();std::array<jlong,3> observed_stages{};for(size_t i=0;i<3;++i)observed_stages[i]=e->stages[i].load();lock.unlock();if(env->PushLocalFrame(24)<0)return nullptr;
+        std::string json(bytes,size);const jint kind=e->last_kind.load(),scale=e->last_scale.load();const jlong worker_cpu=e->last_worker_cpu.load();std::array<jlong,3> observed_stages{};for(size_t i=0;i<3;++i)observed_stages[i]=e->stages[i].load();lock.unlock();if(env->PushLocalFrame(32)<0)return nullptr;
         jclass cls=env->FindClass("org/json/JSONObject");if(!cls)return static_cast<jstring>(env->PopLocalFrame(nullptr));
         auto method=[&](jclass type,const char *name,const char *signature)->jmethodID {return env->ExceptionCheck()?nullptr:env->GetMethodID(type,name,signature);};auto constructor=method(cls,"<init>","(Ljava/lang/String;)V");auto put_int=method(cls,"put","(Ljava/lang/String;I)Lorg/json/JSONObject;");auto put_object=method(cls,"put","(Ljava/lang/String;Ljava/lang/Object;)Lorg/json/JSONObject;");auto text=method(cls,"toString","()Ljava/lang/String;");
         if(!constructor||!put_int||!put_object||!text)return static_cast<jstring>(env->PopLocalFrame(nullptr));
@@ -489,8 +611,9 @@ extern "C" JNIEXPORT jint JNICALL JNI(rgbaToRgb)(JNIEnv *env,jclass,jobject rgba
 
 /* Internal composition glue: domain/model still originate from the one public
  * RIFE model owner. No ncnn object or header crosses into this JNI adapter. */
-MgcStatus mgm_jni_create_ahb_effect(jlong id,uint32_t width,uint32_t height,MgcDomain **domain,MgmEffect **effect,MgmEffectApi *api,std::string *execution_info){
-    *domain=nullptr;*effect=nullptr;auto e=acquire(id);if(!e)return MGC_INVALID_ARGUMENT;std::unique_lock<std::mutex> lock(e->mutex,std::try_to_lock);if(!lock||e->closing.load())return MGC_BUSY;if(!e->model||!e->backend||!(e->flags&8))return MGC_UNSUPPORTED_CAPABILITY;
+MgcStatus mgm_jni_create_ahb_effect(jlong id,uint32_t width,uint32_t height,MgcDomain **domain,MgmEffect **effect,MgmEffectApi *api,std::string *execution_info,std::string *model_id){
+    *domain=nullptr;*effect=nullptr;if(model_id)model_id->clear();
+    auto e=acquire(id);if(!e)return MGC_INVALID_ARGUMENT;std::unique_lock<std::mutex> lock(e->mutex,std::try_to_lock);if(!lock||e->closing.load())return MGC_BUSY;if(!e->model||!e->backend||!e->gpu_io())return MGC_UNSUPPORTED_CAPABILITY;
     const MgrPlanDesc d=e->describe_plan(MGC_FORMAT_RGBA8,width,height,false,e->optimization_flags,e->shaders);
     MgrPlan *plan=nullptr;MgcStatus s=MGC_UNSUPPORTED_CAPABILITY;
 #if defined(MGM_EXPERIMENTAL_SHARED_PLAN)
@@ -512,5 +635,6 @@ MgcStatus mgm_jni_create_ahb_effect(jlong id,uint32_t width,uint32_t height,MgcD
     // mode this is the shared RGB plan the AHB effect runs on; otherwise the new
     // RGBA plan. Missing diagnostics must never prevent creation of a valid effect.
     if(!s&&execution_info){try{const char *bytes=nullptr;uint64_t size=0;if(!mgr_plan_execution_info(plan,&bytes,&size)&&bytes&&size&&size<=1024*1024&&!std::memchr(bytes,0,size))execution_info->assign(bytes,size);}catch(...){execution_info->clear();}}
+    if(!s&&model_id){try{*model_id=e->loaded_model_id;}catch(...){model_id->clear();}}
     mgr_plan_release(plan);if(!s){*domain=e->domain;mgc_domain_retain(*domain);}return s;
 }

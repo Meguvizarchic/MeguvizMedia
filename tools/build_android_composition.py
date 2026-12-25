@@ -35,8 +35,8 @@ PARSER.add_argument("--build-root", type=Path, help="separate directory for per-
 PARSER.add_argument("--openmp", choices=["on", "off"], default="on", help="Android composition runtime profile; off retains the fallback")
 PARSER.add_argument("--job-observation", choices=["on", "off"], default="off", help="Optional result-owned execution observations")
 PARSER.add_argument("--shared-plan", choices=["on", "off"], default="on", help="Compile the optional shared GPU plan protocol")
-PARSER.add_argument("--ncnn-layer-profile", choices=["full", "rife46", "rife46-arm64"], default="full",
-                    help="Build the full registry or use the locked RIFE 4.6 layers on all requested ABIs or on ARM64 only")
+PARSER.add_argument("--ncnn-layer-profile", choices=["full", "rife46", "rife46-arm64", "rife422lite", "rife422lite-arm64"], default="full",
+                    help="Build the full registry or use locked RIFE 4.6 / RIFE 4.22-lite layers on all requested ABIs or on ARM64 only")
 PARSER.add_argument("--packed-relocations", choices=["on", "off"], default="on",
                     help="Use Android APS2 dynamic relocations (Android API 23+)")
 ARGS = PARSER.parse_args()
@@ -119,12 +119,18 @@ for abi in abis:
     effective_layer_profile = ARGS.ncnn_layer_profile
     if effective_layer_profile == "rife46-arm64":
         effective_layer_profile = "rife46" if abi == "arm64-v8a" else "full"
+    elif effective_layer_profile == "rife422lite-arm64":
+        effective_layer_profile = "rife422lite" if abi == "arm64-v8a" else "full"
     if composition != {"ncnn_layer_profile": ARGS.ncnn_layer_profile,
                        "ncnn_effective_layer_profile": effective_layer_profile,
                        "android_packed_relocations": ARGS.packed_relocations.upper()}:
         raise RuntimeError("Actual ncnn layer or relocation profile differs from the requested composition")
-    expected_manifest = (sha(PACK / "MeguvizRIFE/models/catalog/rife46.ncnn-layers.json")
-                         if effective_layer_profile == "rife46" else "none")
+    if effective_layer_profile == "rife46":
+        expected_manifest = sha(PACK / "MeguvizRIFE/models/catalog/rife46.ncnn-layers.json")
+    elif effective_layer_profile == "rife422lite":
+        expected_manifest = sha(PACK / "MeguvizRIFE/models/catalog/rife422lite.ncnn-layers.json")
+    else:
+        expected_manifest = "none"
     if build_info["ncnn_layer_manifest_sha256"] != expected_manifest:
         raise RuntimeError("Compute layer manifest does not match the effective ncnn layer profile")
     has_aps2 = b"(ANDROID_REL)" in elf or b"(ANDROID_RELA)" in elf
