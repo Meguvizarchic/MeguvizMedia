@@ -33,6 +33,7 @@
 #include <limits>
 
 namespace {
+constexpr GLenum kGlContextLost = 0x0507;
 using CreationPool=MgmAndroidCreationPool<>;
 std::atomic<CreationPool*> creation_pool{nullptr};
 std::atomic_flag creation_pool_initializing=ATOMIC_FLAG_INIT;
@@ -199,7 +200,7 @@ private:
             const auto error=glGetError();if(error==GL_NO_ERROR)return saw_oom?MGC_OUT_OF_MEMORY:saw_error?MGC_INTERNAL_ERROR:MGC_SUCCESS;
             saw_error=true;if(count<CheckedGlStateReport::max_errors)buffer[count++]=error;else report_.queue_overflow=true;
             if(error==GL_OUT_OF_MEMORY){report_.out_of_memory=true;saw_oom=true;}
-            if(error==GLenum(0x0507))report_.context_lost=true;
+            if(error==kGlContextLost)report_.context_lost=true;
         }
         report_.queue_overflow=true;return saw_oom?MGC_OUT_OF_MEMORY:MGC_INTERNAL_ERROR;
     }
@@ -227,6 +228,19 @@ private:
 namespace {
 int64_t now_ns(){timespec t{};clock_gettime(CLOCK_MONOTONIC,&t);return int64_t(t.tv_sec)*1000000000+t.tv_nsec;}
 bool extension(const char *all,const char *name){if(!all)return false;size_t n=std::strlen(name);for(auto p=std::strstr(all,name);p;p=std::strstr(p+n,name))if((p==all||p[-1]==' ')&&(p[n]==0||p[n]==' '))return true;return false;}
+bool gl_extension(const char *name,bool &uncertain){
+    GLint count=0;glGetIntegerv(GL_NUM_EXTENSIONS,&count);
+    const auto err=glGetError();
+    if(err!=GL_NO_ERROR){if(err==kGlContextLost)uncertain=true;return false;}
+    for(GLint i=0;i<count;++i){
+        const auto *e=reinterpret_cast<const char*>(glGetStringi(GL_EXTENSIONS,static_cast<GLuint>(i)));
+        if(!e){const auto e2=glGetError();if(e2==kGlContextLost)uncertain=true;return false;}
+        if(std::strcmp(e,name)==0)return true;
+    }
+    const auto tail=glGetError();
+    if(tail!=GL_NO_ERROR){if(tail==kGlContextLost)uncertain=true;return false;}
+    return false;
+}
 std::atomic<uint64_t> next_allocation{uint64_t(1)<<48},next_content{1};
 struct GuardGridSampling {
     struct Grid {
@@ -341,7 +355,7 @@ struct MgmAndroidSession {
         if(r.image!=EGL_NO_IMAGE_KHR){if(!destroy_image(display,r.image)){r.cleanup_uncertain=gl_cleanup_uncertain=true;return MGC_INTERNAL_ERROR;}r.image=EGL_NO_IMAGE_KHR;}
         return MGC_SUCCESS;
     }
-    MgcStatus image(AHardwareBuffer *buffer,EGLImageKHR &out,GLuint &texture,bool retain_on_error=false){const EGLint attributes[]={EGL_IMAGE_PRESERVED_KHR,EGL_TRUE,EGL_NONE};out=create_image(display,EGL_NO_CONTEXT,EGL_NATIVE_BUFFER_ANDROID,client(buffer),attributes);if(out==EGL_NO_IMAGE_KHR)return MGC_UNSUPPORTED_CAPABILITY;glGenTextures(1,&texture);glBindTexture(GL_TEXTURE_2D,texture);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);target_image(GL_TEXTURE_2D,out);const auto error=glGetError();if(error!=GL_NO_ERROR){if(retain_on_error||error==GL_OUT_OF_MEMORY||error==GLenum(0x0507)){gl_cleanup_uncertain=true;return error==GL_OUT_OF_MEMORY?MGC_OUT_OF_MEMORY:MGC_INTERNAL_ERROR;}return MGC_UNSUPPORTED_CAPABILITY;}return MGC_SUCCESS;}
+    MgcStatus image(AHardwareBuffer *buffer,EGLImageKHR &out,GLuint &texture,bool retain_on_error=false){const EGLint attributes[]={EGL_IMAGE_PRESERVED_KHR,EGL_TRUE,EGL_NONE};out=create_image(display,EGL_NO_CONTEXT,EGL_NATIVE_BUFFER_ANDROID,client(buffer),attributes);if(out==EGL_NO_IMAGE_KHR)return MGC_UNSUPPORTED_CAPABILITY;glGenTextures(1,&texture);glBindTexture(GL_TEXTURE_2D,texture);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);target_image(GL_TEXTURE_2D,out);const auto error=glGetError();if(error!=GL_NO_ERROR){if(retain_on_error||error==GL_OUT_OF_MEMORY||error==kGlContextLost){gl_cleanup_uncertain=true;return error==GL_OUT_OF_MEMORY?MGC_OUT_OF_MEMORY:MGC_INTERNAL_ERROR;}return MGC_UNSUPPORTED_CAPABILITY;}return MGC_SUCCESS;}
     MgcStatus allocate(Slot &s){AHardwareBuffer_Desc d{};d.width=desc.width;d.height=desc.height;d.layers=1;d.format=AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;d.usage=AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE|AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT;
         // Partial GL/EGL objects stay attached to the session. In particular,
         // never release the backing AHB after an unverified image deletion.
@@ -512,7 +526,7 @@ static MgcStatus android_session_create_impl(const MgmAndroidSessionDesc *source
 #define MGM_LOAD(member,type,name) s->member=reinterpret_cast<type>(eglGetProcAddress(name))
     MGM_LOAD(client,PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC,"eglGetNativeClientBufferANDROID");MGM_LOAD(create_image,PFNEGLCREATEIMAGEKHRPROC,"eglCreateImageKHR");MGM_LOAD(destroy_image,PFNEGLDESTROYIMAGEKHRPROC,"eglDestroyImageKHR");MGM_LOAD(target_image,PFNGLEGLIMAGETARGETTEXTURE2DOESPROC,"glEGLImageTargetTexture2DOES");MGM_LOAD(create_sync,PFNEGLCREATESYNCKHRPROC,"eglCreateSyncKHR");MGM_LOAD(destroy_sync,PFNEGLDESTROYSYNCKHRPROC,"eglDestroySyncKHR");MGM_LOAD(client_wait,PFNEGLCLIENTWAITSYNCKHRPROC,"eglClientWaitSyncKHR");MGM_LOAD(wait_sync,PFNEGLWAITSYNCKHRPROC,"eglWaitSyncKHR");MGM_LOAD(dup_fence,PFNEGLDUPNATIVEFENCEFDANDROIDPROC,"eglDupNativeFenceFDANDROID");
 #undef MGM_LOAD
-    const char *ext=eglQueryString(s->display,EGL_EXTENSIONS);if(!extension(ext,"EGL_ANDROID_image_native_buffer")||!extension(ext,"EGL_KHR_fence_sync")||!s->client||!s->create_image||!s->destroy_image||!s->target_image||!s->create_sync||!s->destroy_sync||!s->client_wait)return MGC_UNSUPPORTED_CAPABILITY;
+    const char *ext=eglQueryString(s->display,EGL_EXTENSIONS);if(!(extension(ext,"EGL_KHR_image_base")||extension(ext,"EGL_KHR_image"))||!extension(ext,"EGL_ANDROID_image_native_buffer")||!extension(ext,"EGL_ANDROID_get_native_client_buffer")||!extension(ext,"EGL_KHR_fence_sync")||!s->client||!s->create_image||!s->destroy_image||!s->target_image||!s->create_sync||!s->destroy_sync||!s->client_wait)return MGC_UNSUPPORTED_CAPABILITY;
     s->native_fence=extension(ext,"EGL_ANDROID_native_fence_sync")&&s->dup_fence&&s->wait_sync;
     if(d.path==MGM_ANDROID_AHB_GPU_SYNC&&!s->native_fence)return MGC_UNSUPPORTED_CAPABILITY;
     auto* pool=creation_pool.load(std::memory_order_acquire);
@@ -529,7 +543,10 @@ static MgcStatus android_session_create_impl(const MgmAndroidSessionDesc *source
     if(deferred){s->initializing=true;s->initialization_token=reservation;s->initialization_domain.header=MGC_HEADER_INIT(MgcDomainStateInfo);
         const auto observed=mgc_domain_state(d.domain,&s->initialization_domain);if(observed)return abandon(observed);
         if(s->initialization_domain.lost)return abandon(MGC_DEVICE_LOST);}
-    const auto preexisting=glGetError();if(preexisting!=GL_NO_ERROR){if(preexisting==GLenum(0x0507))s->gl_cleanup_uncertain=true;return abandon(MGC_INTERNAL_ERROR);}
+    const auto preexisting=glGetError();if(preexisting!=GL_NO_ERROR){if(preexisting==kGlContextLost)s->gl_cleanup_uncertain=true;return abandon(MGC_INTERNAL_ERROR);}
+    const bool has_gl_ext=gl_extension("GL_OES_EGL_image",s->gl_cleanup_uncertain)&&gl_extension("GL_OES_EGL_image_external_essl3",s->gl_cleanup_uncertain);
+    if(s->gl_cleanup_uncertain)return abandon(MGC_INTERNAL_ERROR);
+    if(!has_gl_ext)return abandon(MGC_UNSUPPORTED_CAPABILITY);
     GlState state(&s->gl_cleanup_uncertain);if(s->gl_cleanup_uncertain)return abandon(MGC_INTERNAL_ERROR);glGenVertexArrays(1,&s->vao);glBindVertexArray(s->vao);
     if(glGetError()!=GL_NO_ERROR){s->gl_cleanup_uncertain=true;return abandon(MGC_INTERNAL_ERROR);}
     if(!program("#version 300 es\n#extension GL_OES_EGL_image_external_essl3 : require\n"
@@ -982,7 +999,7 @@ static MgcStatus android_session_close_impl(MgmAndroidSession *s){
     }
     if(!s->retirement.empty())return MGC_BUSY;
     if(s->desc.domain)return MGC_INTERNAL_ERROR;
-    const auto prior_error=glGetError();if(prior_error!=GL_NO_ERROR){if(prior_error==GLenum(0x0507))s->gl_cleanup_uncertain=true;return MGC_INTERNAL_ERROR;}
+    const auto prior_error=glGetError();if(prior_error!=GL_NO_ERROR){if(prior_error==kGlContextLost)s->gl_cleanup_uncertain=true;return MGC_INTERNAL_ERROR;}
     for(auto &slot:s->slots){const auto result=s->cleanup_slot_final(*slot);if(result)return result;}
     {const auto result=s->cleanup_slot_final(s->probe_slot);if(result)return result;}
     const auto objects=s->cleanup_objects_final();if(objects)return objects;

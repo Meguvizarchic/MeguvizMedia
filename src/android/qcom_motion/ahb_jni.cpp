@@ -110,12 +110,15 @@ struct GlSlot {
         bindImage(GL_TEXTURE_2D, image);
         GLuint fbo = 0;
         glGenFramebuffers(1, &fbo);
-        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
-        const GLenum complete = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(drawFbo));
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(readFbo));
-        glDeleteFramebuffers(1, &fbo);
+        GLenum complete = GL_FRAMEBUFFER_UNDEFINED;
+        if (fbo) {
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+            complete = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(drawFbo));
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(readFbo));
+            glDeleteFramebuffers(1, &fbo);
+        }
         glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prevTexture));
         const GLenum glError = glGetError();
         if (!texture || !fbo || complete != GL_FRAMEBUFFER_COMPLETE || glError != GL_NO_ERROR ||

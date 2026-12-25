@@ -71,9 +71,15 @@ for source,name in ((ROOT.parent/"dependencies/ncnn-meguviz/LICENSE.txt","ncnn-L
     destination=OUT/"notices"/name;shutil.copyfile(source,destination);notices.append(descriptor(destination))
 manifest["notices"]=notices
 archive=OUT/"native-payload.zip"
+def add_deterministic(z,source,arcname):
+    info=zipfile.ZipInfo(arcname,date_time=(1980,1,1,0,0,0))
+    info.create_system=3
+    info.compress_type=zipfile.ZIP_DEFLATED
+    info.external_attr=0o100644<<16
+    z.writestr(info,Path(source).read_bytes(),compress_type=zipfile.ZIP_DEFLATED,compresslevel=9)
 with zipfile.ZipFile(archive,"w",compression=zipfile.ZIP_DEFLATED,compresslevel=9) as z:
-    for item in manifest["abis"]:z.write(OUT/item["path"],arcname=item["path"].removeprefix("native-payload/"))
-    if openmp_notices:z.write(OUT/openmp_notices[0]["path"],arcname="META-INF/llvm-openmp-NOTICE.txt")
+    for item in manifest["abis"]:add_deterministic(z,OUT/item["path"],item["path"].removeprefix("native-payload/"))
+    if openmp_notices:add_deterministic(z,OUT/openmp_notices[0]["path"],"META-INF/llvm-openmp-NOTICE.txt")
 manifest["native_payload_archive"]=descriptor(archive)
 manifest["packaging_identity"]=descriptor(OUT/"packaging-identity.json")
 manifest_path.write_text(json.dumps(manifest,indent=2)+"\n",encoding="utf-8")

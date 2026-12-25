@@ -62,6 +62,7 @@ struct NativeFd {
 struct AhbInput {
     VkDevice device;
     uint32_t family;
+    uint32_t memoryTypeCount;
     PFN_vkGetAndroidHardwareBufferPropertiesANDROID properties = nullptr;
     PFN_vkImportSemaphoreFdKHR importFd = nullptr;
     std::array<Image, ahbSlots> imported{};
@@ -74,7 +75,8 @@ struct AhbInput {
     VkPipeline pipeline = VK_NULL_HANDLE;
     VkShaderModule shader = VK_NULL_HANDLE;
 
-    AhbInput(VkDevice device, uint32_t family) : device(device), family(family) {}
+    AhbInput(VkDevice device, uint32_t family, uint32_t memoryTypeCount)
+        : device(device), family(family), memoryTypeCount(memoryTypeCount) {}
     ~AhbInput()
     {
         if (pipeline) vkDestroyPipeline(device, pipeline, nullptr);
@@ -192,7 +194,11 @@ struct AhbInput {
             VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
             allocate.pNext = &dedicate;
             allocate.allocationSize = memory.allocationSize;
-            allocate.memoryTypeIndex = static_cast<uint32_t>(__builtin_ctz(memory.memoryTypeBits));
+            const uint32_t validMask = memoryTypeCount >= 32 ? ~uint32_t(0) : ((uint32_t(1) << memoryTypeCount) - 1u);
+            const uint32_t usableBits = memory.memoryTypeBits & validMask;
+            if (!usableBits)
+                throw std::runtime_error("no valid Vulkan memory type for AHB import");
+            allocate.memoryTypeIndex = static_cast<uint32_t>(__builtin_ctz(usableBits));
             checked(vkAllocateMemory(device, &allocate, nullptr, &image.memory), "allocate luma AHB import");
             checked(vkBindImageMemory(device, image.object, image.memory, 0), "bind luma AHB image");
             VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
