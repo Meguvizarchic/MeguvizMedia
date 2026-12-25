@@ -2,7 +2,7 @@
 
 # MeguvizMedia
 
-面向 Android 播放器与 C/C++ 媒体处理的帧时间线、呈现调度和插帧库（当前版本 `1.2.2`）。
+面向 Android 播放器与 C/C++ 媒体处理的帧时间线、呈现调度和插帧库（当前版本 `1.2.3`）。
 
 - 提供帧封装、播放时间线、O(1) 准入与节拍调度接口，支持按播放进度安全处理 Seek 与分辨率变化。
 - Android 播放器在满足设备能力、8 位 SDR 色彩和时延预算条件时，可选用 RIFE（支持 `rife-v4.6` 与 `rife-v4.22-lite`，含 `EGLImage` 4 槽绘制缓存与多模型择优）或独立构建的 Qualcomm 运动估计后端进行中点补帧，同时由宿主继续管理音频、时钟与原帧呈现。
@@ -19,7 +19,7 @@ Android 组合模块要求 API 27+。常规应用可直接从源码构建 `media
 将安装目录加入 `CMAKE_PREFIX_PATH` 后链接核心库：
 
 ```cmake
-find_package(MeguvizMedia 1.2.2 CONFIG REQUIRED)
+find_package(MeguvizMedia 1.2.3 CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE MeguvizMedia::core)
 ```
 

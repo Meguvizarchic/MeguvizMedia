@@ -1,6 +1,6 @@
 # MeguvizMedia API 与模块速查
 
-本文档整理 MeguvizMedia `1.2.2` 的 C/C++ 目标、Android 模块与 3 种装配方案、构建工具脚本、以及公开 C/Java 接口签名。
+本文档整理 MeguvizMedia `1.2.3` 的 C/C++ 目标、Android 模块与 3 种装配方案、构建工具脚本、以及公开 C/Java 接口签名。
 
 ---
 
@@ -9,7 +9,7 @@
 ### 消费方接入
 
 ```cmake
-find_package(MeguvizMedia 1.2.2 CONFIG REQUIRED)
+find_package(MeguvizMedia 1.2.3 CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE MeguvizMedia::core)
 ```
 
@@ -31,7 +31,7 @@ target_link_libraries(my_app PRIVATE MeguvizMedia::core)
 
 ## 2. Android 模块、装配模式与工具链
 
-Android 模块统一使用 **JDK 17**、**Android SDK 37**、`minSdk 27`，版本号 `1.2.2`。
+Android 模块统一使用 **JDK 17**、**Android SDK 37**、`minSdk 27`，版本号 `1.2.3`。
 
 ### 三种装配方案（每个消费方只选一种）
 
@@ -106,5 +106,5 @@ Android 模块统一使用 **JDK 17**、**Android SDK 37**、`minSdk 27`，版�
 
 ## 5. 家族库协作边界
 
-- **MeguvizRIFE（`1.2.2`）**：仅封装在 `media-rife-jni` 或 C++ `MeguvizMedia::rife_integration` 内部；不要在同一个 Android 进程里再另起第二份 `MeguvizRIFE` 动态库或 ncnn 实例。
+- **MeguvizRIFE（`1.2.3`）**：仅封装在 `media-rife-jni` 或 C++ `MeguvizMedia::rife_integration` 内部；不要在同一个 Android 进程里再另起第二份 `MeguvizRIFE` 动态库或 ncnn 实例。
 - **MeguvizMemory（`1.2.2`）**：若仅做 GPU OES/AHB 补帧，完全不需要 Memory；仅当业务要把上游写入或由 Media/Compute 产出的完整 CPU `READ` 帧零拷贝交给 Memory 消费时，才从 Memory 仓库引入 `MeguvizMemoryMediaReadBridge::read_bridge`（`adapters/media`）。
