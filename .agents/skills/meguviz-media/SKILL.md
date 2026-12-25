@@ -1,17 +1,17 @@
 ---
 name: meguviz-media
-description: 在 C/C++ 或 Android 播放器中接入 MeguvizMedia（1.2.2）时间线、帧调度、Identity 传递或统一帧生成会话，将独立的 RIFE/QCOM 路径迁移到 FrameGenerationSession 并保留原帧与音画时钟；当仅需原生离线双图或直接调用推理内核时，转交 MeguvizRIFE（$meguviz-rife）。
+description: 在 C/C++ 或 Android 播放器中接入 MeguvizMedia（1.2.3）时间线、帧调度、Identity 传递或统一帧生成会话，将独立的 RIFE/QCOM 路径迁移到 FrameGenerationSession 并保留原帧与音画时钟；当仅需原生离线双图或直接调用推理内核时，转交 MeguvizRIFE（$meguviz-rife）。
 ---
 
 # MeguvizMedia 接入与迁移
 
-MeguvizMedia（`1.2.2`）为 C/C++ 媒体处理与 Android 播放器提供时间线规划、帧调度、Identity 校验以及统一中点补帧接口，由宿主继续掌握音频、时钟与原帧呈现权。
+MeguvizMedia（`1.2.3`）为 C/C++ 媒体处理与 Android 播放器提供时间线规划、帧调度、Identity 校验以及统一中点补帧接口，由宿主继续掌握音频、时钟与原帧呈现权。
 
 ## 第 1 阶段：盘点工程现状
 
 修改代码前先读取消费方工程并输出简要评估：
 
-1. **构建与加载基线**：读取 `CMakeLists.txt` 或 Android `build.gradle.kts`、`settings.gradle.kts`，核实 C/C++ 要求（CMake 3.31+、C++17+、匹配的 `MeguvizCompute` 1.2.2 与 CRT），或 Android 要求（JDK 17、Android SDK 37、`minSdk 27`、NDK `30.0.16248370`、`c++_static`），确认进程内只有一个 Compute/RIFE/ncnn 原生库所有者。
+1. **构建与加载基线**：读取 `CMakeLists.txt` 或 Android `build.gradle.kts`、`settings.gradle.kts`，核实 C/C++ 要求（CMake 3.31+、C++17+、匹配的 `MeguvizCompute` 1.2.3 与 CRT），或 Android 要求（JDK 17、Android SDK 37、`minSdk 27`、NDK `30.0.16248370`、`c++_static`），确认进程内只有一个 Compute/RIFE/ncnn 原生库所有者。
 2. **宿主播放与渲染链**：定位 OES/`SurfaceTexture` 视频输出、EGL 上下文所在线程（EGL owner）、音画时钟基准、Seek 与切清晰度入口，以及原帧绘制和保底回退路径。
 3. **能力与边界核对**：`FrameGenerationSession` 仅适用于 **8 位 SDR** 且**显示周期短于源帧周期**的播放场景，固定在相邻两帧之间生成中点（`0.5`）插值帧，且**同一时间最多处理一个在途请求**（QCOM 另要求 BT.709 色彩空间）。若宿主需要任意 `alpha`、独立帧比较或并发多个在途任务，先保留原生 `AndroidMediaSession` 或既有路径，仅迁移已覆盖场景。
 
@@ -21,7 +21,7 @@ MeguvizMedia（`1.2.2`）为 C/C++ 媒体处理与 Android 播放器提供时间
 
 | 消费方与需求 | 接入方式与模块 | 边界说明 |
 | --- | --- | --- |
-| C/C++ 时间线、节拍与 Identity | `find_package(MeguvizMedia 1.2.2 CONFIG REQUIRED)`，链接 `MeguvizMedia::core` | 纯 C ABI（`<meguviz/media.h>`、`<meguviz/timeline.h>`、`<meguviz/media_cadence.h>`、`<meguviz/media_scheduler.h>`），不含 RIFE 或 Android 头文件 |
+| C/C++ 时间线、节拍与 Identity | `find_package(MeguvizMedia 1.2.3 CONFIG REQUIRED)`，链接 `MeguvizMedia::core` | 纯 C ABI（`<meguviz/media.h>`、`<meguviz/timeline.h>`、`<meguviz/media_cadence.h>`、`<meguviz/media_scheduler.h>`），不含 RIFE 或 Android 头文件 |
 | C/C++ 集成 RIFE 推理 | 开启 `-DMGM_WITH_RIFE=ON`，链接 `MeguvizMedia::rife_integration` | 提供 `<meguviz/media_rife.h>`，传递依赖 `MeguvizRIFE::core` |
 | CPU 帧对接 MeguvizMemory | 引入 Memory 源码 `adapters/media` 的 `MeguvizMemoryMediaReadBridge::read_bridge` | 仅当需要把完整且就绪的 CPU `READ` 帧交给 Memory 时引入，需匹配 SDK 与 CRT；GPU 补帧继续走 AHB 与 fence |
 | Android Identity 验证（纯传递） | 引入含 Java API 的 `media-jni` AAR，调用 `MediaRuntime.loadPackagedIdentity()` | 含 `libmeguviz_media_identity.so`，仅用于传递与时间线验证，不含 RIFE |
