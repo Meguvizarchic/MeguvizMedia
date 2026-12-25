@@ -49,8 +49,9 @@ Android 模块统一使用 **JDK 17**、**Android SDK 37**、`minSdk 27`，版�
 
 ### 组合构建与校验脚本（`tools/`）
 
-- `tools/build_android_composition.py`：生成官方单一静态闭包 `libmeguviz_media_rife_ncnn.so`（支持 `--abi`、`--jvm-api`、`--ncnn-layer-profile [full|rife46|rife46-arm64]`、`--packed-relocations [on|off]`、`--openmp [on|off]`、`--shared-plan [on|off]`、`--job-observation [on|off]`）。
-- `tools/build_android.py`：交叉构建用于 `media-jni` 的纯 CPU/Identity Media SDK（`--ndk`、`--cmake`、`--ninja`）。
+- `tools/build_android_composition.py`：生成官方单一静态闭包 `libmeguviz_media_rife_ncnn.so`（跨平台自动发现 SDK/NDK/CMake/Ninja 并支持 CLI 覆盖；支持 `--abi`、`--jvm-api`、`--ncnn-layer-profile [full|rife46|rife46-arm64|rife422lite|rife422lite-arm64]`、`--packed-relocations [on|off]`、`--openmp [on|off]`、`--shared-plan [on|off]`、`--job-observation [on|off]`，以及可选 `--shader-capture-catalog` + `--mgst` 离线制包与校验钩子，产物记录至 `shaderpack-receipt.json` 及定版 `manifest.json`）。
+- `tools/build_android.py` / `tools/build_android_identity.py`：交叉构建用于 `media-jni` 的纯 CPU/Identity Media SDK（`--sdk`、`--ndk`、`--cmake`、`--ninja`）。
+- `tools/package_android_composition.py`：封装 `media-rife-jni` AAR 与样例 APK（跨平台支持 `gradlew.bat` / `gradlew` / `gradle` / `gradle-wrapper.jar` 及 `--java-home` / `--android-home` / `--online`）。
 - `tools/mgv_integrate.py`（Windows 可调用 `tools/mgv-integrate.cmd`）：
   - `inspect-package --manifest <manifest.json> [--bil-apk <apk>] [--out <report.json>]`：检验组合包与宿主包内原生库命名及配置一致性。
   - `verify-lock --lock <lock.json> [--source-root <root>]`：校验四仓源码锁。
@@ -86,13 +87,14 @@ Android 模块统一使用 **JDK 17**、**Android SDK 37**、`minSdk 27`，版�
 
 ## 4. 公开 Java API 速查（`io.github.jichuo1.meguviz.media`）
 
-- **`MediaRuntime`**：
+- **`MediaRuntime` / `MediaNative`**：
   - `loadPackagedIdentity()` / `loadPackaged()` / `loadValidatedAbsolutePath(String library)` / `attachAlreadyLoaded()` / `isAttached()`
   - `frameSetOptimizationFlags(long engine, int flags)` / `frameSetShaderpack(long engine, String rootDir, String canonicalManifestHash, String bindingsJson)` / `identityRgb(byte[] rgb, int width, int height, int stride)`
+  - 多模型支持常量与配置：`MediaNative.MODEL_RIFE_V4_6` / `MODEL_RIFE_V4_22_LITE` / `OPT_RIFE_V422_RECOMMENDED`、`MediaNative.frameSupportedModels()`、`MediaNative.frameConfigureEx(handle, precisionProfile, flowScale, executionFlags, guardFlags)`
 - **`FrameGenerationProfile`**：
   - 构造：`FrameGenerationProfile(width, height, [outputWidth, outputHeight,] primaries, matrix, sdr8Bit, sourcePeriodNs, displayPeriodNs, midpointBudgetNs)`
-  - 登记：`qualify(Backend backend, long pairToDrawP95Ns)`、`qualifyRife([processingWidth, processingHeight,] syncPath, flowScale, pairToDrawP95Ns)`
-  - 筛选：`selectRife(Qualification... variants)`（优先大像素数 -> 细 flow -> 低延时 -> `AHB_HOST_WAIT`）、`select(Qualification rife, Qualification qcom)`（两路均达标时优先 RIFE）
+  - 登记：`qualify(Backend backend, long pairToDrawP95Ns)`、`qualifyRife([processingWidth, processingHeight,] syncPath, flowScale, pairToDrawP95Ns[, String modelId])`
+  - 筛选：`selectRife(Qualification... variants)`（优先大像素数 -> 细 flow -> 低延时 -> `AHB_HOST_WAIT`）、`selectRifeForLowestLatency(Qualification... variants)`（多模型场景按实测低延时优先择优）、`select(Qualification rife, Qualification qcom)`（两路均达标时优先 RIFE）
 - **`FrameGenerationSession`**（实现 `WindowBackend`）：
   - 开启：`open(profile, rife, preparedRifeSupplier, flowScale, qcom)`、`openQualified(profile, rife, preparedRife, qcom)`
   - 生命周期与调度：`backend()`、`capture(oes, transform, sourceId, ptsUs)`、`lastCaptureStatus()`、`inputsReady(left, right)`、`captureTiming(frame)`、`trySubmit(left, right, deadlineNs)`（返回 `Submission`，含 `Decision`: `ACCEPTED` / `IN_FLIGHT` / `DEADLINE` / `INPUT_NOT_READY` / `BACKEND_REJECTED` 与 `jobId`）、`submit(left, right, deadlineNs)`、`invalidate()`、`cancel(id)`、`poll()`、`draw(frame, width, height)`、`release(frame)`、`close()`
