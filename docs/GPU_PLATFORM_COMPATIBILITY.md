@@ -48,7 +48,7 @@ PowerVR 平台优先验证纹理/缓冲尺寸、RGBA8 AHB 与双向围栏，并�
 
 ## 通用 Vulkan 试验
 
-RIFE 支持通过 `-DMGR_ENABLE_GROUPED_STATISTICS=ON` 构建工作组局部归约的 Vulkan 统计变体。该开关默认关闭，仅作用于内置 shader；加载外置 shader pack 时继续使用原始统计 shader 与对应指纹契约，使用 `MeguvizShaderTools` 采集请求和制包时也应保持该开关为 `OFF`。
+RIFE 默认开启 `-DMGR_ENABLE_GROUPED_STATISTICS=ON` 构建工作组局部归约的 Vulkan 统计变体，用于内置 shader 编译与 `MeguvizShaderTools` 采集；加载既有外置 shader pack 时会按绑定的 `source_sha256` 严格校验分组或未分组统计变体，在保持旧版 pack 兼容性的同时继续对篡改产物 fail-closed。
 
 开启后，工作组（仍为 8×8）先在 1,564 字节共享内存中统计 391 个整数桶，再汇总非零桶写回全局缓冲，越界线程照常参与两次内存屏障，输入、采样点、桶布局与整数语义均保持不变。独立 shader 只需通用 32 位整数原子和工作组共享内存，最终应在同一设备、相同帧对下比对统计值、输出哈希、GPU 耗时与端到端延时，再决定构建配置。
 

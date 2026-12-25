@@ -18,6 +18,7 @@
 #include <GLES3/gl3.h>
 #include <GLES2/gl2ext.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstring>
@@ -58,6 +59,7 @@ struct CheckedGlStateReport {
 
 class CheckedGlState {
 public:
+    enum class BeginMode : uint8_t { Readback, Draw };
     CheckedGlState(EGLDisplay display,EGLContext context):display_(display),context_(context){}
     CheckedGlState(const CheckedGlState&)=delete;
     CheckedGlState& operator=(const CheckedGlState&)=delete;
@@ -84,8 +86,8 @@ public:
         return status;
     }
 
-    MgcStatus begin(){
-        if(used_)return MGC_INVALID_ARGUMENT;used_=true;
+    MgcStatus begin(BeginMode mode = BeginMode::Readback){
+        if(used_)return MGC_INVALID_ARGUMENT;used_=true;mode_=mode;
         if(!same_context()){report_.context_changed=true;return MGC_INVALID_ARGUMENT;}
         auto status=drain(report_.preexisting,report_.preexisting_count);
         if(status!=MGC_SUCCESS || report_.preexisting_count){
@@ -93,56 +95,76 @@ public:
             // command. Reject rather than attribute or silently discard them.
             return MGC_INTERNAL_ERROR;
         }
-        if((status=get_object(GL_DRAW_FRAMEBUFFER_BINDING,draw_fbo_))!=MGC_SUCCESS)return status;
-        if((status=get_object(GL_READ_FRAMEBUFFER_BINDING,read_fbo_))!=MGC_SUCCESS)return status;
-        if((status=get_object(GL_CURRENT_PROGRAM,program_))!=MGC_SUCCESS)return status;
-        if((status=get_object(GL_VERTEX_ARRAY_BINDING,vao_))!=MGC_SUCCESS)return status;
-        if((status=get(GL_ACTIVE_TEXTURE,active_))!=MGC_SUCCESS)return status;
-        if((status=get(GL_VIEWPORT,viewport_))!=MGC_SUCCESS)return status;
-        if((status=get(GL_PACK_ALIGNMENT,pack_))!=MGC_SUCCESS)return status;
-        if(pack_!=1&&pack_!=2&&pack_!=4&&pack_!=8)return MGC_INTERNAL_ERROR;
-        if((status=get(GL_PACK_ROW_LENGTH,pack_row_))!=MGC_SUCCESS)return status;
-        if((status=get(GL_PACK_SKIP_ROWS,pack_rows_))!=MGC_SUCCESS)return status;
-        if((status=get(GL_PACK_SKIP_PIXELS,pack_pixels_))!=MGC_SUCCESS)return status;
-        if((status=get_object(GL_PIXEL_PACK_BUFFER_BINDING,pack_buffer_))!=MGC_SUCCESS)return status;
-        if((status=get_object(GL_PIXEL_UNPACK_BUFFER_BINDING,unpack_buffer_))!=MGC_SUCCESS)return status;
+        GLint64 draw_fbo=-1,read_fbo=-1,program=-1,vao=-1,pack_buf=0,unpack_buf=0;
+        glGetInteger64v(GL_DRAW_FRAMEBUFFER_BINDING,&draw_fbo);
+        glGetInteger64v(GL_READ_FRAMEBUFFER_BINDING,&read_fbo);
+        glGetInteger64v(GL_CURRENT_PROGRAM,&program);
+        glGetInteger64v(GL_VERTEX_ARRAY_BINDING,&vao);
+        active_=-1;glGetIntegerv(GL_ACTIVE_TEXTURE,&active_);
+        viewport_[2]=viewport_[3]=-1;glGetIntegerv(GL_VIEWPORT,viewport_);
+        if(mode_==BeginMode::Readback){
+            pack_=-1;glGetIntegerv(GL_PACK_ALIGNMENT,&pack_);
+            pack_row_=-1;glGetIntegerv(GL_PACK_ROW_LENGTH,&pack_row_);
+            pack_rows_=-1;glGetIntegerv(GL_PACK_SKIP_ROWS,&pack_rows_);
+            pack_pixels_=-1;glGetIntegerv(GL_PACK_SKIP_PIXELS,&pack_pixels_);
+            pack_buf=-1;glGetInteger64v(GL_PIXEL_PACK_BUFFER_BINDING,&pack_buf);
+            unpack_buf=-1;glGetInteger64v(GL_PIXEL_UNPACK_BUFFER_BINDING,&unpack_buf);
+        }
         for(auto &value:color_mask_)value=0xff;
-        glGetBooleanv(GL_COLOR_WRITEMASK,color_mask_);if((status=operation_result())!=MGC_SUCCESS)return status;
-        for(auto value:color_mask_)if(value!=GL_FALSE&&value!=GL_TRUE)return MGC_INTERNAL_ERROR;
-        if((status=enabled(GL_BLEND,blend_))!=MGC_SUCCESS)return status;
-        if((status=enabled(GL_SCISSOR_TEST,scissor_))!=MGC_SUCCESS)return status;
-        if((status=enabled(GL_DEPTH_TEST,depth_))!=MGC_SUCCESS)return status;
-        if((status=enabled(GL_CULL_FACE,cull_))!=MGC_SUCCESS)return status;
-        if((status=enabled(GL_RASTERIZER_DISCARD,raster_))!=MGC_SUCCESS)return status;
-        if((status=enabled(GL_STENCIL_TEST,stencil_))!=MGC_SUCCESS)return status;
-        if((status=enabled(GL_DITHER,dither_))!=MGC_SUCCESS)return status;
-        if((status=enabled(GL_SAMPLE_COVERAGE,coverage_))!=MGC_SUCCESS)return status;
-        if((status=enabled(GL_SAMPLE_ALPHA_TO_COVERAGE,alpha_coverage_))!=MGC_SUCCESS)return status;
+        glGetBooleanv(GL_COLOR_WRITEMASK,color_mask_);
+        blend_=glIsEnabled(GL_BLEND);
+        scissor_=glIsEnabled(GL_SCISSOR_TEST);
+        depth_=glIsEnabled(GL_DEPTH_TEST);
+        cull_=glIsEnabled(GL_CULL_FACE);
+        raster_=glIsEnabled(GL_RASTERIZER_DISCARD);
+        stencil_=glIsEnabled(GL_STENCIL_TEST);
+        dither_=glIsEnabled(GL_DITHER);
+        coverage_=glIsEnabled(GL_SAMPLE_COVERAGE);
+        alpha_coverage_=glIsEnabled(GL_SAMPLE_ALPHA_TO_COVERAGE);
+        if((status=operation_result())!=MGC_SUCCESS)return status;
+        auto valid_obj=[](GLint64 v,GLuint& out){if(v<0||uint64_t(v)>std::numeric_limits<GLuint>::max())return false;out=GLuint(v);return true;};
+        auto valid_bool=[](GLboolean v){return v==GL_FALSE||v==GL_TRUE;};
+        if(!valid_obj(draw_fbo,draw_fbo_)||!valid_obj(read_fbo,read_fbo_)||!valid_obj(program,program_)||!valid_obj(vao,vao_)||
+           active_<0||viewport_[2]<0||viewport_[3]<0)return MGC_INTERNAL_ERROR;
+        if(mode_==BeginMode::Readback){
+            if((pack_!=1&&pack_!=2&&pack_!=4&&pack_!=8)||pack_row_<0||pack_rows_<0||pack_pixels_<0||
+               !valid_obj(pack_buf,pack_buffer_)||!valid_obj(unpack_buf,unpack_buffer_))return MGC_INTERNAL_ERROR;
+        }
+        for(auto value:color_mask_)if(!valid_bool(value))return MGC_INTERNAL_ERROR;
+        if(!valid_bool(blend_)||!valid_bool(scissor_)||!valid_bool(depth_)||!valid_bool(cull_)||
+           !valid_bool(raster_)||!valid_bool(stencil_)||!valid_bool(dither_)||!valid_bool(coverage_)||!valid_bool(alpha_coverage_))
+            return MGC_INTERNAL_ERROR;
         if(active_!=GL_TEXTURE0){
             glActiveTexture(GL_TEXTURE0);status=operation_result();
             if(status!=MGC_SUCCESS)return status;
             report_.active_switched=true;
         }
-        if((status=get_object(GL_TEXTURE_BINDING_2D,texture2d_))!=MGC_SUCCESS)return rollback_active(status);
-        if((status=get_object(GL_TEXTURE_BINDING_EXTERNAL_OES,texture_oes_))!=MGC_SUCCESS)return rollback_active(status);
-        if((status=get_object(GL_SAMPLER_BINDING,sampler_))!=MGC_SUCCESS)return rollback_active(status);
+        GLint64 tex2d=-1,tex_oes=-1,sampler=-1;
+        glGetInteger64v(GL_TEXTURE_BINDING_2D,&tex2d);
+        glGetInteger64v(GL_TEXTURE_BINDING_EXTERNAL_OES,&tex_oes);
+        glGetInteger64v(GL_SAMPLER_BINDING,&sampler);
+        if((status=operation_result())!=MGC_SUCCESS)return rollback_active(status);
+        if(!valid_obj(tex2d,texture2d_)||!valid_obj(tex_oes,texture_oes_)||!valid_obj(sampler,sampler_))
+            return rollback_active(MGC_INTERNAL_ERROR);
         report_.snapshot_complete=true;
-        for(GLenum capability:{GL_BLEND,GL_SCISSOR_TEST,GL_DEPTH_TEST,GL_CULL_FACE,GL_RASTERIZER_DISCARD,GL_STENCIL_TEST,GL_SAMPLE_COVERAGE,GL_SAMPLE_ALPHA_TO_COVERAGE}){
-            report_.mutation_attempted=true;glDisable(capability);status=operation_result();
-            if(status!=MGC_SUCCESS){
-                if(unsafe()){report_.context_changed|=!same_context();return status;}
-                const auto restored=finish();return restored==MGC_SUCCESS?status:restored;
-            }
+        report_.mutation_attempted=true;
+        for(GLenum capability:{GL_BLEND,GL_SCISSOR_TEST,GL_DEPTH_TEST,GL_CULL_FACE,GL_RASTERIZER_DISCARD,GL_STENCIL_TEST,GL_SAMPLE_COVERAGE,GL_SAMPLE_ALPHA_TO_COVERAGE})
+            glDisable(capability);
+        if(mode_==BeginMode::Readback){
+            glBindBuffer(GL_PIXEL_PACK_BUFFER,0);
+            glBindBuffer(GL_PIXEL_UNPACK_BUFFER,0);
+            glPixelStorei(GL_PACK_ALIGNMENT,1);
+            glPixelStorei(GL_PACK_ROW_LENGTH,0);
+            glPixelStorei(GL_PACK_SKIP_ROWS,0);
+            glPixelStorei(GL_PACK_SKIP_PIXELS,0);
         }
-        auto changed=[&](){report_.mutation_attempted=true;auto result=operation_result();if(result!=MGC_SUCCESS&&!unsafe()&&same_context())finish();return result;};
-        glBindBuffer(GL_PIXEL_PACK_BUFFER,0);if((status=changed())!=MGC_SUCCESS)return status;
-        glBindBuffer(GL_PIXEL_UNPACK_BUFFER,0);if((status=changed())!=MGC_SUCCESS)return status;
-        glPixelStorei(GL_PACK_ALIGNMENT,1);if((status=changed())!=MGC_SUCCESS)return status;
-        glPixelStorei(GL_PACK_ROW_LENGTH,0);if((status=changed())!=MGC_SUCCESS)return status;
-        glPixelStorei(GL_PACK_SKIP_ROWS,0);if((status=changed())!=MGC_SUCCESS)return status;
-        glPixelStorei(GL_PACK_SKIP_PIXELS,0);if((status=changed())!=MGC_SUCCESS)return status;
-        glBindSampler(0,0);if((status=changed())!=MGC_SUCCESS)return status;
-        glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);if((status=changed())!=MGC_SUCCESS)return status;
+        glBindSampler(0,0);
+        glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+        status=operation_result();
+        if(status!=MGC_SUCCESS){
+            if(unsafe()){report_.context_changed|=!same_context();return status;}
+            const auto restored=finish();return restored==MGC_SUCCESS?status:restored;
+        }
         ready_=true;return MGC_SUCCESS;
     }
 
@@ -156,28 +178,29 @@ public:
         if(!same_context()){report_.context_changed=true;return MGC_INTERNAL_ERROR;}
         if(unsafe())return body_status==MGC_SUCCESS?MGC_INTERNAL_ERROR:body_status;
         report_.restore_attempted=true;
-        MgcStatus result=MGC_SUCCESS;
-        auto check=[&](){auto status=restoration_result();if(status!=MGC_SUCCESS&&result==MGC_SUCCESS)result=status;return !unsafe();};
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER,GLuint(draw_fbo_));if(!check())return result;
-        glBindFramebuffer(GL_READ_FRAMEBUFFER,GLuint(read_fbo_));if(!check())return result;
-        glUseProgram(GLuint(program_));if(!check())return result;
-        glBindVertexArray(GLuint(vao_));if(!check())return result;
-        glActiveTexture(GL_TEXTURE0);if(!check())return result;
-        glBindTexture(GL_TEXTURE_2D,GLuint(texture2d_));if(!check())return result;
-        glBindTexture(GL_TEXTURE_EXTERNAL_OES,GLuint(texture_oes_));if(!check())return result;
-        glBindSampler(0,GLuint(sampler_));if(!check())return result;
-        glActiveTexture(GLenum(active_));if(!check())return result;
-        glViewport(viewport_[0],viewport_[1],viewport_[2],viewport_[3]);if(!check())return result;
-        glPixelStorei(GL_PACK_ALIGNMENT,pack_);if(!check())return result;
-        glPixelStorei(GL_PACK_ROW_LENGTH,pack_row_);if(!check())return result;
-        glPixelStorei(GL_PACK_SKIP_ROWS,pack_rows_);if(!check())return result;
-        glPixelStorei(GL_PACK_SKIP_PIXELS,pack_pixels_);if(!check())return result;
-        glBindBuffer(GL_PIXEL_PACK_BUFFER,GLuint(pack_buffer_));if(!check())return result;
-        glBindBuffer(GL_PIXEL_UNPACK_BUFFER,GLuint(unpack_buffer_));if(!check())return result;
-        glColorMask(color_mask_[0],color_mask_[1],color_mask_[2],color_mask_[3]);if(!check())return result;
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER,GLuint(draw_fbo_));
+        glBindFramebuffer(GL_READ_FRAMEBUFFER,GLuint(read_fbo_));
+        glUseProgram(GLuint(program_));
+        glBindVertexArray(GLuint(vao_));
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D,GLuint(texture2d_));
+        glBindTexture(GL_TEXTURE_EXTERNAL_OES,GLuint(texture_oes_));
+        glBindSampler(0,GLuint(sampler_));
+        if(active_!=GL_TEXTURE0)glActiveTexture(GLenum(active_));
+        glViewport(viewport_[0],viewport_[1],viewport_[2],viewport_[3]);
+        if(mode_==BeginMode::Readback){
+            glPixelStorei(GL_PACK_ALIGNMENT,pack_);
+            glPixelStorei(GL_PACK_ROW_LENGTH,pack_row_);
+            glPixelStorei(GL_PACK_SKIP_ROWS,pack_rows_);
+            glPixelStorei(GL_PACK_SKIP_PIXELS,pack_pixels_);
+            glBindBuffer(GL_PIXEL_PACK_BUFFER,GLuint(pack_buffer_));
+            glBindBuffer(GL_PIXEL_UNPACK_BUFFER,GLuint(unpack_buffer_));
+        }
+        glColorMask(color_mask_[0],color_mask_[1],color_mask_[2],color_mask_[3]);
         const GLenum flags[]={GL_BLEND,GL_SCISSOR_TEST,GL_DEPTH_TEST,GL_CULL_FACE,GL_RASTERIZER_DISCARD,GL_STENCIL_TEST,GL_DITHER,GL_SAMPLE_COVERAGE,GL_SAMPLE_ALPHA_TO_COVERAGE};
         const GLboolean old[]={blend_,scissor_,depth_,cull_,raster_,stencil_,dither_,coverage_,alpha_coverage_};
-        for(unsigned i=0;i<9;++i){if(old[i])glEnable(flags[i]);else glDisable(flags[i]);if(!check())return result;}
+        for(unsigned i=0;i<9;++i){if(old[i])glEnable(flags[i]);else glDisable(flags[i]);}
+        MgcStatus result=restoration_result();
         report_.restore_succeeded=result==MGC_SUCCESS&&same_context();
         if(!report_.restore_succeeded&&result==MGC_SUCCESS)result=MGC_INTERNAL_ERROR;
         return result!=MGC_SUCCESS?result:body_status;
@@ -186,6 +209,7 @@ public:
     bool ready()const{return ready_;}
 private:
     EGLDisplay display_;EGLContext context_;
+    BeginMode mode_=BeginMode::Readback;
     GLuint draw_fbo_=0,read_fbo_=0,program_=0,vao_=0,texture2d_=0,texture_oes_=0,pack_buffer_=0,unpack_buffer_=0,sampler_=0;
     GLint active_=0,viewport_[4]{},pack_=0;
     GLint pack_row_=0,pack_rows_=0,pack_pixels_=0;
@@ -212,10 +236,6 @@ private:
         auto result=drain(report_.restoration,report_.restoration_count);
         if(!same_context()){report_.context_changed=true;return MGC_INTERNAL_ERROR;}return result;
     }
-    MgcStatus get_object(GLenum name,GLuint& value){GLint64 wide=-1;glGetInteger64v(name,&wide);auto status=operation_result();if(status!=MGC_SUCCESS)return status;if(wide<0||uint64_t(wide)>std::numeric_limits<GLuint>::max())return MGC_INTERNAL_ERROR;value=GLuint(wide);return MGC_SUCCESS;}
-    MgcStatus get(GLenum name,GLint& value){value=-1;glGetIntegerv(name,&value);auto status=operation_result();return status==MGC_SUCCESS&&value<0?MGC_INTERNAL_ERROR:status;}
-    MgcStatus get(GLenum name,GLint (&values)[4]){values[2]=values[3]=-1;glGetIntegerv(name,values);auto status=operation_result();return status==MGC_SUCCESS&&(values[2]<0||values[3]<0)?MGC_INTERNAL_ERROR:status;}
-    MgcStatus enabled(GLenum name,GLboolean& value){value=glIsEnabled(name);auto status=operation_result();return status==MGC_SUCCESS&&value!=GL_FALSE&&value!=GL_TRUE?MGC_INTERNAL_ERROR:status;}
     MgcStatus rollback_active(MgcStatus cause){
         if(!report_.active_switched)return cause;
         if(unsafe()||!same_context()){report_.context_changed|=!same_context();return cause;}
@@ -264,13 +284,18 @@ struct GuardGridSampling {
 };
 struct Slot {
     std::atomic<uint32_t> pins{0};AHardwareBuffer *buffer=nullptr;EGLImageKHR image=EGL_NO_IMAGE_KHR;GLuint texture=0,fbo=0;
-    uint64_t allocation=0,generation=0,content=0;std::vector<uint8_t> guard_samples;
+    uint64_t domain=0,domain_generation=0,allocation=0,generation=0,content=0;std::vector<uint8_t> guard_samples;
     MgcResource *resource=nullptr;MgcLease *pending_producer=nullptr;uint64_t capacity=0;
     int producer_retirement=-1,resource_retirement=-1;
 };
 void retain_slot(void *p){static_cast<Slot*>(p)->pins.fetch_add(1);}
 void release_slot(void *p){static_cast<Slot*>(p)->pins.fetch_sub(1);}
-struct Read {MgmFrame *frame;EGLSyncKHR fence;GLuint texture;EGLImageKHR image;bool reservation_open=true,submitted=false;MgcLease *aborted_write=nullptr;bool cleanup_uncertain=false;int owned_fd=-1;bool reservation_unknown=false;int retirement=-1;MgmEvent retired_event{};bool retired_event_present=false,gl_retired=false;MgcLeaseInfo retired_identity{};bool retired_identity_valid=false;};
+struct Read {MgmFrame *frame;EGLSyncKHR fence;GLuint texture;EGLImageKHR image;bool reservation_open=true,submitted=false;MgcLease *aborted_write=nullptr;bool cleanup_uncertain=false;int owned_fd=-1;bool reservation_unknown=false;int retirement=-1;MgmEvent retired_event{};bool retired_event_present=false,gl_retired=false;MgcLeaseInfo retired_identity{};bool retired_identity_valid=false;int cached_draw_slot=-1;};
+struct DrawCacheEntry {
+    uint64_t domain_id=0,domain_generation=0,allocation_id=0,allocation_generation=0,touch=0;
+    AHardwareBuffer *buffer=nullptr;EGLImageKHR image=EGL_NO_IMAGE_KHR;GLuint texture=0;
+    bool in_use=false;
+};
 /* This adapter is intended for a dedicated shared GL context. Restore touched
  * state as well, because source adapters often issue their own OES operations. */
 struct GlState {
@@ -320,6 +345,7 @@ struct MgmAndroidSession {
     MgcDomainStateInfo initialization_domain{};
     MgmRetirementQueue retirement;
     std::vector<std::unique_ptr<Slot>> slots;std::vector<Read> pending;std::vector<MgcLease*> unused_reservations;
+    std::array<DrawCacheEntry,4> draw_cache{};uint64_t draw_cache_clock=0;
     // Probe resources must outlive failures and incomplete Vulkan work. The
     // fixed slot remains owned by this session until its final retirement.
     Slot probe_slot;bool probe_attempted=false,staged_probe_ready=false,probe_delivered=false;
@@ -333,6 +359,53 @@ struct MgmAndroidSession {
     // Final close runs only after real GL fences and background resource
     // releases. If deletion's effect is unknown, retain all remaining handles
     // and never repeat it as if failure proved no side effect.
+    MgcStatus destroy_draw_cache_entry(DrawCacheEntry& entry){
+        if(entry.texture){glDeleteTextures(1,&entry.texture);if(glGetError()!=GL_NO_ERROR){gl_cleanup_uncertain=true;return MGC_INTERNAL_ERROR;}entry.texture=0;}
+        if(entry.image!=EGL_NO_IMAGE_KHR){if(!destroy_image(display,entry.image)){gl_cleanup_uncertain=true;return MGC_INTERNAL_ERROR;}entry.image=EGL_NO_IMAGE_KHR;}
+        if(entry.buffer){AHardwareBuffer_release(entry.buffer);entry.buffer=nullptr;}
+        entry.domain_id=0;entry.domain_generation=0;entry.allocation_id=0;entry.allocation_generation=0;entry.touch=0;entry.in_use=false;
+        return MGC_SUCCESS;
+    }
+    MgcStatus bind_draw_texture(const MgcLeaseInfo& target,AHardwareBuffer* buffer,Read& read){
+        for(auto& slot:slots){
+            if(slot->buffer==buffer&&slot->texture&&slot->pins.load()>0&&
+               slot->domain==target.domain_id&&slot->domain_generation==target.domain_generation&&
+               slot->allocation==target.allocation_id&&slot->generation==target.allocation_generation){
+                glBindTexture(GL_TEXTURE_2D,slot->texture);
+                return MGC_SUCCESS;
+            }
+        }
+        size_t victim=draw_cache.size();uint64_t oldest=std::numeric_limits<uint64_t>::max();
+        for(size_t i=0;i<draw_cache.size();++i){
+            auto& entry=draw_cache[i];
+            if(entry.buffer==buffer&&entry.texture&&!entry.in_use&&
+               entry.domain_id==target.domain_id&&entry.domain_generation==target.domain_generation&&
+               entry.allocation_id==target.allocation_id&&entry.allocation_generation==target.allocation_generation){
+                entry.in_use=true;entry.touch=++draw_cache_clock;read.cached_draw_slot=int(i);
+                glBindTexture(GL_TEXTURE_2D,entry.texture);
+                return MGC_SUCCESS;
+            }
+            if(!entry.in_use){
+                if(!entry.buffer&&!entry.texture&&entry.image==EGL_NO_IMAGE_KHR){victim=i;oldest=0;}
+                else if(oldest>0&&entry.touch<oldest){victim=i;oldest=entry.touch;}
+            }
+        }
+        if(victim>=draw_cache.size())return image(buffer,read.image,read.texture,false);
+        auto& entry=draw_cache[victim];
+        if(entry.buffer||entry.texture||entry.image!=EGL_NO_IMAGE_KHR){
+            const auto evicted=destroy_draw_cache_entry(entry);
+            if(evicted)return evicted;
+        }
+        EGLImageKHR img=EGL_NO_IMAGE_KHR;GLuint tex=0;
+        const auto status=image(buffer,img,tex,false);
+        if(status){read.image=img;read.texture=tex;return status;}
+        AHardwareBuffer_acquire(buffer);
+        entry.domain_id=target.domain_id;entry.domain_generation=target.domain_generation;
+        entry.allocation_id=target.allocation_id;entry.allocation_generation=target.allocation_generation;
+        entry.buffer=buffer;entry.image=img;entry.texture=tex;entry.touch=++draw_cache_clock;entry.in_use=true;
+        read.cached_draw_slot=int(victim);
+        return MGC_SUCCESS;
+    }
     MgcStatus cleanup_slot_final(Slot& slot){
         if(slot.resource)return MGC_INTERNAL_ERROR;
         if(slot.fbo){glDeleteFramebuffers(1,&slot.fbo);if(glGetError()!=GL_NO_ERROR){gl_cleanup_uncertain=true;return MGC_INTERNAL_ERROR;}slot.fbo=0;}
@@ -341,6 +414,7 @@ struct MgmAndroidSession {
         if(slot.buffer){AHardwareBuffer_release(slot.buffer);slot.buffer=nullptr;}return MGC_SUCCESS;
     }
     MgcStatus cleanup_objects_final(){
+        for(auto& entry:draw_cache){const auto status=destroy_draw_cache_entry(entry);if(status)return status;}
         for(auto* program:{&capture,&display_program,&sample})if(*program){glDeleteProgram(*program);if(glGetError()!=GL_NO_ERROR){gl_cleanup_uncertain=true;return MGC_INTERNAL_ERROR;}*program=0;}
         for(auto* shader:{&vertex_shader,&fragment_shader})if(*shader){glDeleteShader(*shader);if(glGetError()!=GL_NO_ERROR){gl_cleanup_uncertain=true;return MGC_INTERNAL_ERROR;}*shader=0;}
         if(vao){glDeleteVertexArrays(1,&vao);if(glGetError()!=GL_NO_ERROR){gl_cleanup_uncertain=true;return MGC_INTERNAL_ERROR;}vao=0;}
@@ -351,6 +425,10 @@ struct MgmAndroidSession {
     MgcStatus cleanup_read(Read &r){
         if(r.cleanup_uncertain)return MGC_INTERNAL_ERROR;
         if(r.fence!=EGL_NO_SYNC_KHR){if(!destroy_sync(display,r.fence)){r.cleanup_uncertain=gl_cleanup_uncertain=true;return MGC_INTERNAL_ERROR;}r.fence=EGL_NO_SYNC_KHR;}
+        if(r.cached_draw_slot>=0){
+            if(size_t(r.cached_draw_slot)<draw_cache.size())draw_cache[size_t(r.cached_draw_slot)].in_use=false;
+            r.cached_draw_slot=-1;
+        }
         if(r.texture){glDeleteTextures(1,&r.texture);if(glGetError()!=GL_NO_ERROR){r.cleanup_uncertain=gl_cleanup_uncertain=true;return MGC_INTERNAL_ERROR;}r.texture=0;}
         if(r.image!=EGL_NO_IMAGE_KHR){if(!destroy_image(display,r.image)){r.cleanup_uncertain=gl_cleanup_uncertain=true;return MGC_INTERNAL_ERROR;}r.image=EGL_NO_IMAGE_KHR;}
         return MGC_SUCCESS;
@@ -363,7 +441,7 @@ struct MgmAndroidSession {
     MgcStatus register_slot(Slot &slot){
         if(slot.resource)return MGC_SUCCESS;auto status=slot.buffer?MGC_SUCCESS:allocate(slot);if(status)return status;
         MgcAndroidImportDesc imported{};imported.header=MGC_HEADER_INIT(MgcAndroidImportDesc);imported.buffer=slot.buffer;imported.acquire_fence_fd=-1;imported.allocation_id=0;imported.allocation_generation=slot.generation;imported.content_id=next_content.fetch_add(1);imported.access=MGC_ACCESS_WRITE;imported.sync_mode=desc.path==MGM_ANDROID_AHB_GPU_SYNC?MGC_ANDROID_GPU_SYNC_FD:MGC_ANDROID_HOST_WAIT_COMPAT;
-        MgcLease *bootstrap=nullptr;status=mgc_android_import(desc.domain,&imported,&bootstrap);if(status)return status;MgcLeaseInfo info{};info.header=MGC_HEADER_INIT(MgcLeaseInfo);status=mgc_lease_info(bootstrap,&info);if(!status)status=mgc_lease_resource(bootstrap,&slot.resource);if(!status){slot.capacity=info.capacity_bytes;slot.allocation=info.allocation_id;slot.generation=info.allocation_generation;}mgc_lease_release(bootstrap);return status;
+        MgcLease *bootstrap=nullptr;status=mgc_android_import(desc.domain,&imported,&bootstrap);if(status)return status;MgcLeaseInfo info{};info.header=MGC_HEADER_INIT(MgcLeaseInfo);status=mgc_lease_info(bootstrap,&info);if(!status)status=mgc_lease_resource(bootstrap,&slot.resource);if(!status){slot.capacity=info.capacity_bytes;slot.domain=info.domain_id;slot.domain_generation=info.domain_generation;slot.allocation=info.allocation_id;slot.generation=info.allocation_generation;}mgc_lease_release(bootstrap);return status;
     }
     MgcStatus poll_producers(bool defer=false){MgcStatus waiting=MGC_SUCCESS;for(auto &slot:slots){
         if(slot->producer_retirement>=0){if(!retirement.completed(slot->producer_retirement)){waiting=MGC_BUSY;continue;}
@@ -872,7 +950,7 @@ MgcStatus mgm_android_draw(MgmAndroidSession *s,MgmFrame *frame,uint32_t width,u
     if(!s->current()){s->gl_cleanup_uncertain=true;return before_draw_failure(MGC_INTERNAL_ERROR);}
     AHardwareBuffer *buffer=nullptr;status=mgc_android_get_buffer(d.content,&buffer);if(status)return before_draw_failure(status);
     if(!s->current()){s->gl_cleanup_uncertain=true;return before_draw_failure(MGC_INTERNAL_ERROR);}
-    CheckedGlState transaction(s->display,s->context);state=&transaction;status=transaction.begin();
+    CheckedGlState transaction(s->display,s->context);state=&transaction;status=transaction.begin(CheckedGlState::BeginMode::Draw);
     if(status){const auto& report=transaction.report();if(transaction.unsafe()||
         (report.mutation_attempted&&!report.restore_succeeded)||(report.active_switched&&report.restore_attempted&&!report.restore_succeeded))s->gl_cleanup_uncertain=true;
         return before_draw_failure(status);}
@@ -887,7 +965,11 @@ MgcStatus mgm_android_draw(MgmAndroidSession *s,MgmFrame *frame,uint32_t width,u
         if(!s->current()){s->gl_cleanup_uncertain=true;read.cleanup_uncertain=true;return hold(MGC_INTERNAL_ERROR);}
         if(!waited)return before_draw_failure(MGC_INTERNAL_ERROR);
     }
-    status=s->image(buffer,read.image,read.texture);if(!s->current()){s->gl_cleanup_uncertain=true;return before_draw_failure(MGC_INTERNAL_ERROR);}if(status)return before_draw_failure(status);
+    status=transaction.checkpoint();
+    if(status){if(transaction.unsafe()||!s->current())s->gl_cleanup_uncertain=true;return before_draw_failure(status);}
+    status=s->bind_draw_texture(target,buffer,read);if(!s->current()){s->gl_cleanup_uncertain=true;return before_draw_failure(MGC_INTERNAL_ERROR);}if(status)return before_draw_failure(status);
+    status=transaction.checkpoint();
+    if(status){if(transaction.unsafe()||!s->current())s->gl_cleanup_uncertain=true;return before_draw_failure(status);}
     glViewport(0,0,width,height);glUseProgram(s->display_program);
     mgm_frame_retain(frame);read.submitted=true;glDrawArrays(GL_TRIANGLE_STRIP,0,4);const auto draw_status=transaction.checkpoint();
     if(transaction.unsafe()||!s->current()){s->gl_cleanup_uncertain=true;read.cleanup_uncertain=true;s->pending.push_back(read);return draw_status?draw_status:MGC_INTERNAL_ERROR;}

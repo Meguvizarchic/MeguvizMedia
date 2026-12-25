@@ -17,6 +17,7 @@ import android.annotation.TargetApi;
 @TargetApi(35)
 final class MediaPerformanceHintApi35 implements AutoCloseable {
     private PerformanceHintManager.Session session;
+    private final WorkDuration reusableDuration = new WorkDuration();
 
     private MediaPerformanceHintApi35(PerformanceHintManager.Session session) { this.session = session; }
 
@@ -34,12 +35,13 @@ final class MediaPerformanceHintApi35 implements AutoCloseable {
         PerformanceHintManager.Session current = session;
         if (current == null) return false;
         try {
-            WorkDuration duration = new WorkDuration();
-            duration.setWorkPeriodStartTimestampNanos(measurement.periodStartUptimeNanos);
-            duration.setActualTotalDurationNanos(measurement.totalDurationNanos);
-            duration.setActualCpuDurationNanos(measurement.cpuDurationNanos);
-            duration.setActualGpuDurationNanos(measurement.gpuDurationNanos);
-            current.reportActualWorkDuration(duration);
+            synchronized (reusableDuration) {
+                reusableDuration.setWorkPeriodStartTimestampNanos(measurement.periodStartUptimeNanos);
+                reusableDuration.setActualTotalDurationNanos(measurement.totalDurationNanos);
+                reusableDuration.setActualCpuDurationNanos(measurement.cpuDurationNanos);
+                reusableDuration.setActualGpuDurationNanos(measurement.gpuDurationNanos);
+                current.reportActualWorkDuration(reusableDuration);
+            }
             return true;
         } catch (RuntimeException unavailable) {
             return false;

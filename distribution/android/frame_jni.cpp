@@ -48,7 +48,19 @@ namespace {
 constexpr uint64_t max_frame_pixels=4096ULL*2160;
 enum Code {OK=0,INVALID=1,UNSUPPORTED=2,GPU_UNAVAILABLE=3,MODEL_TOO_LARGE=4,INVALID_MODEL=5,MODEL_LOAD_FAILED=6,NOT_LOADED=7,BUSY=8,ALLOCATION_FAILED=9,INFERENCE_FAILED=10,INVALID_OUTPUT=11};
 int code(MgcStatus s){switch(s){case MGC_SUCCESS:return OK;case MGC_INVALID_ARGUMENT:case MGC_UNSUPPORTED_ABI:return INVALID;case MGC_UNSUPPORTED_CAPABILITY:return UNSUPPORTED;case MGC_DEVICE_LOST:return GPU_UNAVAILABLE;case MGC_MODEL_MISMATCH:case MGC_ARTIFACT_MISMATCH:return INVALID_MODEL;case MGC_BUSY:case MGC_BACKPRESSURE:return BUSY;case MGC_OUT_OF_MEMORY:return ALLOCATION_FAILED;default:return INFERENCE_FAILED;}}
-bool direct(JNIEnv *env,jobject b,void **p,uint64_t &size,bool writable=false){if(!b)return false;jlong n=env->GetDirectBufferCapacity(b);if(n<=0||uint64_t(n)>SIZE_MAX)return false;*p=env->GetDirectBufferAddress(b);size=uint64_t(n);if(!*p)return false;if(writable){jclass cls=env->GetObjectClass(b);auto method=env->GetMethodID(cls,"isReadOnly","()Z");bool ro=!method||env->CallBooleanMethod(b,method);env->DeleteLocalRef(cls);if(env->ExceptionCheck()||ro)return false;}return true;}
+jmethodID buffer_is_read_only_method(JNIEnv *env){
+    static std::atomic<jmethodID> cached{nullptr};
+    jmethodID method=cached.load(std::memory_order_acquire);
+    if(method)return method;
+    jclass cls=env->FindClass("java/nio/Buffer");
+    if(!cls||env->ExceptionCheck()){if(env->ExceptionCheck())env->ExceptionClear();if(cls)env->DeleteLocalRef(cls);return nullptr;}
+    method=env->GetMethodID(cls,"isReadOnly","()Z");
+    env->DeleteLocalRef(cls);
+    if(!method||env->ExceptionCheck()){if(env->ExceptionCheck())env->ExceptionClear();return nullptr;}
+    cached.store(method,std::memory_order_release);
+    return method;
+}
+bool direct(JNIEnv *env,jobject b,void **p,uint64_t &size,bool writable=false){if(!b)return false;jlong n=env->GetDirectBufferCapacity(b);if(n<=0||uint64_t(n)>SIZE_MAX)return false;*p=env->GetDirectBufferAddress(b);size=uint64_t(n);if(!*p)return false;if(writable){auto method=buffer_is_read_only_method(env);bool ro=!method||env->CallBooleanMethod(b,method);if(env->ExceptionCheck()||ro)return false;}return true;}
 bool shape(int w,int h,int stride,uint64_t capacity,uint64_t channels=3){return w>0&&h>0&&stride>0&&uint64_t(w)*h<=max_frame_pixels&&uint64_t(stride)>=uint64_t(w)*channels&&(uint64_t(h)-1)*uint64_t(stride)+uint64_t(w)*channels<=capacity;}
 MgcHash digest(const char *hex){MgcHash h{};auto digit=[](char c){return c<='9'?c-'0':c-'a'+10;};for(size_t i=0;i<32;++i)h.bytes[i]=uint8_t(digit(hex[i*2])*16+digit(hex[i*2+1]));return h;}
 struct CachedInput;
@@ -626,12 +638,53 @@ extern "C" JNIEXPORT jstring JNICALL JNI(frameExecutionInfo)(JNIEnv *env,jclass,
         // integers. Java's own JSON implementation overlays per-job metadata;
         // Media never reaches into RIFE's private parser or ncnn objects.
         std::string json(bytes,size);const jint kind=e->last_kind.load(),scale=e->last_scale.load();const jlong worker_cpu=e->last_worker_cpu.load();std::array<jlong,3> observed_stages{};for(size_t i=0;i<3;++i)observed_stages[i]=e->stages[i].load();lock.unlock();if(env->PushLocalFrame(32)<0)return nullptr;
-        jclass cls=env->FindClass("org/json/JSONObject");if(!cls)return static_cast<jstring>(env->PopLocalFrame(nullptr));
-        auto method=[&](jclass type,const char *name,const char *signature)->jmethodID {return env->ExceptionCheck()?nullptr:env->GetMethodID(type,name,signature);};auto constructor=method(cls,"<init>","(Ljava/lang/String;)V");auto put_int=method(cls,"put","(Ljava/lang/String;I)Lorg/json/JSONObject;");auto put_object=method(cls,"put","(Ljava/lang/String;Ljava/lang/Object;)Lorg/json/JSONObject;");auto text=method(cls,"toString","()Ljava/lang/String;");
-        if(!constructor||!put_int||!put_object||!text)return static_cast<jstring>(env->PopLocalFrame(nullptr));
-        auto json_text=env->NewStringUTF(json.c_str());if(!json_text)return static_cast<jstring>(env->PopLocalFrame(nullptr));auto owner=env->NewObject(cls,constructor,json_text);if(!owner)return static_cast<jstring>(env->PopLocalFrame(nullptr));
-        auto kind_key=env->NewStringUTF("frame_kind");if(!kind_key)return static_cast<jstring>(env->PopLocalFrame(nullptr));env->CallObjectMethod(owner,put_int,kind_key,kind);if(env->ExceptionCheck())return static_cast<jstring>(env->PopLocalFrame(nullptr));auto scale_key=env->NewStringUTF("effective_flow_scale");if(!scale_key)return static_cast<jstring>(env->PopLocalFrame(nullptr));env->CallObjectMethod(owner,put_int,scale_key,scale);if(env->ExceptionCheck())return static_cast<jstring>(env->PopLocalFrame(nullptr));
-        jclass array=env->FindClass("org/json/JSONArray");if(!array)return static_cast<jstring>(env->PopLocalFrame(nullptr));auto array_constructor=method(array,"<init>","()V");auto put_long=method(array,"put","(J)Lorg/json/JSONArray;");if(!array_constructor||!put_long)return static_cast<jstring>(env->PopLocalFrame(nullptr));auto stages=env->NewObject(array,array_constructor);if(!stages)return static_cast<jstring>(env->PopLocalFrame(nullptr));for(size_t i=0;i<3;++i){env->CallObjectMethod(stages,put_long,observed_stages[i]);if(env->ExceptionCheck())return static_cast<jstring>(env->PopLocalFrame(nullptr));}auto stages_key=env->NewStringUTF("stage_ns");if(!stages_key)return static_cast<jstring>(env->PopLocalFrame(nullptr));env->CallObjectMethod(owner,put_object,stages_key,stages);if(env->ExceptionCheck())return static_cast<jstring>(env->PopLocalFrame(nullptr));auto cpu_key=env->NewStringUTF("worker_cpu_ns");if(!cpu_key)return static_cast<jstring>(env->PopLocalFrame(nullptr));auto put_long_value=method(cls,"put","(Ljava/lang/String;J)Lorg/json/JSONObject;");if(!put_long_value)return static_cast<jstring>(env->PopLocalFrame(nullptr));env->CallObjectMethod(owner,put_long_value,cpu_key,worker_cpu);if(env->ExceptionCheck())return static_cast<jstring>(env->PopLocalFrame(nullptr));auto cpu_observed_key=env->NewStringUTF("worker_cpu_observed");if(!cpu_observed_key)return static_cast<jstring>(env->PopLocalFrame(nullptr));auto put_bool=method(cls,"put","(Ljava/lang/String;Z)Lorg/json/JSONObject;");if(!put_bool)return static_cast<jstring>(env->PopLocalFrame(nullptr));env->CallObjectMethod(owner,put_bool,cpu_observed_key,jboolean(worker_cpu>=0));if(env->ExceptionCheck())return static_cast<jstring>(env->PopLocalFrame(nullptr));auto result=static_cast<jstring>(env->CallObjectMethod(owner,text));return static_cast<jstring>(env->PopLocalFrame(result));
+        struct JsonJniCache {
+            jclass obj_cls=nullptr,arr_cls=nullptr;
+            jmethodID obj_ctor=nullptr,put_int=nullptr,put_long=nullptr,put_bool=nullptr,put_obj=nullptr,to_str=nullptr;
+            jmethodID arr_ctor=nullptr,arr_put_long=nullptr;
+        };
+        static std::mutex json_jni_mutex;
+        static JsonJniCache json_jni_cache;
+        static std::atomic<bool> json_jni_ready{false};
+        JsonJniCache jc{};
+        if(json_jni_ready.load(std::memory_order_acquire)){
+            jc=json_jni_cache;
+        }else{
+            auto resolve_method=[&](jclass type,const char *name,const char *signature)->jmethodID {return env->ExceptionCheck()?nullptr:env->GetMethodID(type,name,signature);};
+            jclass local_obj=env->FindClass("org/json/JSONObject");
+            jclass local_arr=local_obj&&!env->ExceptionCheck()?env->FindClass("org/json/JSONArray"):nullptr;
+            if(!local_obj||!local_arr||env->ExceptionCheck())return static_cast<jstring>(env->PopLocalFrame(nullptr));
+            JsonJniCache loaded{};
+            loaded.obj_ctor=resolve_method(local_obj,"<init>","(Ljava/lang/String;)V");
+            loaded.put_int=resolve_method(local_obj,"put","(Ljava/lang/String;I)Lorg/json/JSONObject;");
+            loaded.put_long=resolve_method(local_obj,"put","(Ljava/lang/String;J)Lorg/json/JSONObject;");
+            loaded.put_bool=resolve_method(local_obj,"put","(Ljava/lang/String;Z)Lorg/json/JSONObject;");
+            loaded.put_obj=resolve_method(local_obj,"put","(Ljava/lang/String;Ljava/lang/Object;)Lorg/json/JSONObject;");
+            loaded.to_str=resolve_method(local_obj,"toString","()Ljava/lang/String;");
+            loaded.arr_ctor=resolve_method(local_arr,"<init>","()V");
+            loaded.arr_put_long=resolve_method(local_arr,"put","(J)Lorg/json/JSONArray;");
+            if(!loaded.obj_ctor||!loaded.put_int||!loaded.put_long||!loaded.put_bool||!loaded.put_obj||!loaded.to_str||!loaded.arr_ctor||!loaded.arr_put_long||env->ExceptionCheck())
+                return static_cast<jstring>(env->PopLocalFrame(nullptr));
+            loaded.obj_cls=static_cast<jclass>(env->NewGlobalRef(local_obj));
+            loaded.arr_cls=loaded.obj_cls&&!env->ExceptionCheck()?static_cast<jclass>(env->NewGlobalRef(local_arr)):nullptr;
+            if(!loaded.obj_cls||!loaded.arr_cls||env->ExceptionCheck()){
+                if(loaded.obj_cls)env->DeleteGlobalRef(loaded.obj_cls);
+                if(loaded.arr_cls)env->DeleteGlobalRef(loaded.arr_cls);
+                return static_cast<jstring>(env->PopLocalFrame(nullptr));
+            }
+            std::lock_guard<std::mutex> cache_lock(json_jni_mutex);
+            if(!json_jni_ready.load(std::memory_order_relaxed)){
+                json_jni_cache=loaded;
+                json_jni_ready.store(true,std::memory_order_release);
+            }else{
+                env->DeleteGlobalRef(loaded.obj_cls);
+                env->DeleteGlobalRef(loaded.arr_cls);
+            }
+            jc=json_jni_cache;
+        }
+        auto json_text=env->NewStringUTF(json.c_str());if(!json_text)return static_cast<jstring>(env->PopLocalFrame(nullptr));auto owner=env->NewObject(jc.obj_cls,jc.obj_ctor,json_text);if(!owner)return static_cast<jstring>(env->PopLocalFrame(nullptr));
+        auto kind_key=env->NewStringUTF("frame_kind");if(!kind_key)return static_cast<jstring>(env->PopLocalFrame(nullptr));env->CallObjectMethod(owner,jc.put_int,kind_key,kind);if(env->ExceptionCheck())return static_cast<jstring>(env->PopLocalFrame(nullptr));auto scale_key=env->NewStringUTF("effective_flow_scale");if(!scale_key)return static_cast<jstring>(env->PopLocalFrame(nullptr));env->CallObjectMethod(owner,jc.put_int,scale_key,scale);if(env->ExceptionCheck())return static_cast<jstring>(env->PopLocalFrame(nullptr));
+        auto stages=env->NewObject(jc.arr_cls,jc.arr_ctor);if(!stages)return static_cast<jstring>(env->PopLocalFrame(nullptr));for(size_t i=0;i<3;++i){env->CallObjectMethod(stages,jc.arr_put_long,observed_stages[i]);if(env->ExceptionCheck())return static_cast<jstring>(env->PopLocalFrame(nullptr));}auto stages_key=env->NewStringUTF("stage_ns");if(!stages_key)return static_cast<jstring>(env->PopLocalFrame(nullptr));env->CallObjectMethod(owner,jc.put_obj,stages_key,stages);if(env->ExceptionCheck())return static_cast<jstring>(env->PopLocalFrame(nullptr));auto cpu_key=env->NewStringUTF("worker_cpu_ns");if(!cpu_key)return static_cast<jstring>(env->PopLocalFrame(nullptr));env->CallObjectMethod(owner,jc.put_long,cpu_key,worker_cpu);if(env->ExceptionCheck())return static_cast<jstring>(env->PopLocalFrame(nullptr));auto cpu_observed_key=env->NewStringUTF("worker_cpu_observed");if(!cpu_observed_key)return static_cast<jstring>(env->PopLocalFrame(nullptr));env->CallObjectMethod(owner,jc.put_bool,cpu_observed_key,jboolean(worker_cpu>=0));if(env->ExceptionCheck())return static_cast<jstring>(env->PopLocalFrame(nullptr));auto result=static_cast<jstring>(env->CallObjectMethod(owner,jc.to_str));return static_cast<jstring>(env->PopLocalFrame(result));
     }catch(...){return env->NewStringUTF("{\"schema_version\":1,\"effective_options_observed\":false,\"frame_kind\":0}");}
 }
 
