@@ -95,10 +95,13 @@ session.invalidate(); // 旧帧仍需逐一 release()，在途任务仍需 poll(
    cmake --build --preset host-debug
    ctest --preset host-contracts --no-tests=error
    ```
-2. **Android 模块测试与组合包校验**：
+2. **Android 模块测试与组合包校验（跨平台 Linux / macOS / Windows）**：
    ```sh
-   android/gradlew.bat -p android :media-api:testDebugUnitTest :media-api:assembleRelease
-   python tools/mgv_integrate.py inspect-package --manifest <manifest.json> --out <新报告.json>
+   # Windows：android/gradlew.bat -p android :media-api:testDebugUnitTest :media-api:assembleRelease
+   # Linux / macOS（使用仓库内置 wrapper JAR）：
+   (cd android && java -classpath gradle/wrapper/gradle-wrapper.jar org.gradle.wrapper.GradleWrapperMain :media-api:testDebugUnitTest :media-api:assembleRelease --no-daemon)
+   python3 tests/test_android_completion_host.py --out build/jni-completion
+   python3 tools/mgv_integrate.py inspect-package --manifest <manifest.json> --out <新报告.json>
    ```
 3. **真实宿主端到端核对**：在真机播放器中覆盖连续播放、Seek 跳转、切清晰度、断流或超预算回退，用同一单调时基记录原帧/插帧实际呈现与音频同步，确认所有帧释放和 `close()` 成功退出。
 4. **交付摘要**：明确报告选用的后端（RIFE / QCOM / Identity / 纯 C++ Core）、装配模式、保留的原帧回退条件及各项命令实测结果。
