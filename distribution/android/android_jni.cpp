@@ -69,8 +69,9 @@ MgcStatus collect_jni_guards(){auto* pool=creation_guards.load(std::memory_order
     const auto status=pool->collect();return status==MGC_BUSY?MGC_SUCCESS:status;}
 int64_t now(){timespec t{};clock_gettime(CLOCK_MONOTONIC,&t);return int64_t(t.tv_sec)*1000000000+t.tv_nsec;}
 uint64_t identity_budget(uint32_t width,uint32_t height,uint32_t capacity){
-    AHardwareBuffer_Desc request{};request.width=width;request.height=height;request.layers=1;request.format=AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;request.usage=AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE|AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT;AHardwareBuffer *buffer=nullptr;
-    uint64_t stride=width;if(!AHardwareBuffer_allocate(&request,&buffer)){AHardwareBuffer_Desc actual{};AHardwareBuffer_describe(buffer,&actual);stride=actual.stride;AHardwareBuffer_release(buffer);}
+    // Conservative 256-pixel stride alignment upper bound covers mobile GPU
+    // linear/tiled pitch alignment without paying a temporary Gralloc AHB roundtrip.
+    const uint64_t stride=(uint64_t(width)+255ULL)&~255ULL;
     return std::max<uint64_t>(64ULL*1024*1024,stride*height*4*(capacity+3)*2);
 }
 enum AsyncStage { ASYNC_RESERVED=0,ASYNC_PLANNING=1,ASYNC_PLAN_READY=2,ASYNC_GL_BEGIN=3,
@@ -194,17 +195,49 @@ static bool request_java_retirement(JNIEnv* env){
     // Preserve exceptions already pending on entry. A notification failure of
     // our own must not replace the result of a completed native operation.
     if(!env||env->ExceptionCheck())return false;
-    jclass cls=env->FindClass("io/github/jichuo1/meguviz/media/MediaRetirementService");
-    if(!cls||env->ExceptionCheck()){
-        if(env->ExceptionCheck())env->ExceptionClear();
-        if(cls)env->DeleteLocalRef(cls);
-        return false;
+    static std::mutex cache_mutex;
+    static jclass cached_cls=nullptr;
+    static jmethodID cached_method=nullptr;
+    jclass cls=nullptr;
+    jmethodID method=nullptr;
+    {
+        std::lock_guard<std::mutex> lock(cache_mutex);
+        cls=cached_cls;
+        method=cached_method;
     }
-    auto method=env->GetStaticMethodID(cls,"requestImmediate","()V");
-    if(method&&!env->ExceptionCheck())env->CallStaticVoidMethod(cls,method);
-    const bool ok=method&&!env->ExceptionCheck();
+    if(!cls||!method){
+        jclass local_cls=env->FindClass("io/github/jichuo1/meguviz/media/MediaRetirementService");
+        if(!local_cls||env->ExceptionCheck()){
+            if(env->ExceptionCheck())env->ExceptionClear();
+            if(local_cls)env->DeleteLocalRef(local_cls);
+            return false;
+        }
+        method=env->GetStaticMethodID(local_cls,"requestImmediate","()V");
+        if(!method||env->ExceptionCheck()){
+            if(env->ExceptionCheck())env->ExceptionClear();
+            env->DeleteLocalRef(local_cls);
+            return false;
+        }
+        jclass global_cls=static_cast<jclass>(env->NewGlobalRef(local_cls));
+        env->DeleteLocalRef(local_cls);
+        if(!global_cls||env->ExceptionCheck()){
+            if(env->ExceptionCheck())env->ExceptionClear();
+            return false;
+        }
+        std::lock_guard<std::mutex> lock(cache_mutex);
+        if(!cached_cls){
+            cached_cls=global_cls;
+            cached_method=method;
+        }else{
+            env->DeleteGlobalRef(global_cls);
+        }
+        cls=cached_cls;
+        method=cached_method;
+    }
+    env->CallStaticVoidMethod(cls,method);
+    const bool ok=!env->ExceptionCheck();
     if(env->ExceptionCheck())env->ExceptionClear();
-    env->DeleteLocalRef(cls);return ok;
+    return ok;
 }
 // Frame.close is void in older facades. On queue saturation keep the exact
 // token in a fixed native retry list even after the Java token is forgotten.
@@ -616,7 +649,21 @@ extern "C" JNIEXPORT jint JNICALL JNI(androidAbandonCreation)(JNIEnv* env,jclass
 }
 extern "C" JNIEXPORT jint JNICALL JNI(androidSetEventsEnabled)(JNIEnv*,jclass,jlong id,jboolean enabled){auto s=acquire(id);if(!s)return MGC_INVALID_ARGUMENT;auto status=mgm_android_set_event_handler(s->platform,enabled?native_observation:nullptr,enabled?s.get():nullptr);if(!status)s->event_enabled=enabled==JNI_TRUE;return status;}
 extern "C" JNIEXPORT jlongArray JNICALL JNI(androidPollEvents)(JNIEnv *env,jclass,jlong id){
-    auto s=acquire(id,true);if(!s)return values(env,{0,0,0,0});std::array<jlong,4+512*16> data{};std::lock_guard<std::mutex> lock(s->event_mutex);data[0]=s->event_enabled.load();data[1]=jlong(s->event_dropped);data[2]=jlong(s->event_sequence);data[3]=s->event_count;
-    for(uint32_t i=0;i<s->event_count;++i){auto &row=s->events[(s->event_head+i)%s->events.size()];const auto &e=row.value;size_t p=4+i*16;data[p++]=jlong(row.sequence);data[p++]=e.kind;data[p++]=e.time_domain;data[p++]=jlong(e.session_id);data[p++]=jlong(e.epoch);data[p++]=jlong(e.source_id);data[p++]=jlong(e.content_id);data[p++]=jlong(e.task_id);data[p++]=jlong(e.allocation_id);data[p++]=jlong(e.allocation_generation);data[p++]=jlong(e.domain_id);data[p++]=jlong(e.domain_generation);data[p++]=e.timestamp_ns;data[p++]=e.result_status;data[p++]=e.frame_kind;data[p++]=jlong(e.gpu_batch_id);}
-    jsize count=jsize(4+s->event_count*16);auto result=env->NewLongArray(count);if(!result)return nullptr;env->SetLongArrayRegion(result,0,count,data.data());if(env->ExceptionCheck())return nullptr;s->event_head=(s->event_head+s->event_count)%s->events.size();s->event_count=0;return result;
+    auto s=acquire(id,true);if(!s)return values(env,{0,0,0,0});
+    std::lock_guard<std::mutex> lock(s->event_mutex);
+    const uint32_t event_count=s->event_count;
+    if(event_count==0)return values(env,{s->event_enabled.load(),jlong(s->event_dropped),jlong(s->event_sequence),0});
+    const jsize total=jsize(4+size_t(event_count)*16);
+    auto result=env->NewLongArray(total);if(!result)return nullptr;
+    constexpr uint32_t kChunkEvents=16;
+    jlong chunk[4+kChunkEvents*16];
+    for(uint32_t base=0;base<event_count;base+=kChunkEvents){
+        const uint32_t n=std::min<uint32_t>(kChunkEvents,event_count-base);
+        size_t p=0;
+        if(base==0){chunk[p++]=s->event_enabled.load();chunk[p++]=jlong(s->event_dropped);chunk[p++]=jlong(s->event_sequence);chunk[p++]=jlong(event_count);}
+        for(uint32_t i=0;i<n;++i){auto &row=s->events[(s->event_head+base+i)%s->events.size()];const auto &e=row.value;chunk[p++]=jlong(row.sequence);chunk[p++]=e.kind;chunk[p++]=e.time_domain;chunk[p++]=jlong(e.session_id);chunk[p++]=jlong(e.epoch);chunk[p++]=jlong(e.source_id);chunk[p++]=jlong(e.content_id);chunk[p++]=jlong(e.task_id);chunk[p++]=jlong(e.allocation_id);chunk[p++]=jlong(e.allocation_generation);chunk[p++]=jlong(e.domain_id);chunk[p++]=jlong(e.domain_generation);chunk[p++]=e.timestamp_ns;chunk[p++]=e.result_status;chunk[p++]=e.frame_kind;chunk[p++]=jlong(e.gpu_batch_id);}
+        const jsize offset=base==0?0:jsize(4+size_t(base)*16);
+        env->SetLongArrayRegion(result,offset,jsize(p),chunk);if(env->ExceptionCheck())return nullptr;
+    }
+    s->event_head=(s->event_head+event_count)%s->events.size();s->event_count=0;return result;
 }

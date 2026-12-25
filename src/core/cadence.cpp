@@ -26,8 +26,19 @@ template<class T>MgcStatus output_header(T* out,uint32_t& size){MgcHeader h{};au
 }
 struct MgmCadence {
     std::mutex mutex;MgmCadenceConfig config{};std::array<int64_t,31> intervals{};uint32_t count=0;
-    int64_t last=INT64_MIN;uint64_t frames=0,gaps=0;
-    int64_t median()const{auto sorted=intervals;std::sort(sorted.begin(),sorted.begin()+count);return count?sorted[count/2]:0;}
+    int64_t last=INT64_MIN,cached_median=0;uint64_t frames=0,gaps=0;bool median_dirty=false;
+    int64_t median(){
+        if(!count)return 0;
+        if(median_dirty){
+            std::array<int64_t,31> scratch{};
+            std::copy_n(intervals.begin(),count,scratch.begin());
+            const size_t mid=count/2;
+            std::nth_element(scratch.begin(),scratch.begin()+mid,scratch.begin()+count);
+            cached_median=scratch[mid];
+            median_dirty=false;
+        }
+        return cached_median;
+    }
 };
 struct MgmVsyncGrid {
     std::mutex mutex;int64_t content=0,last=0,period=0;std::array<int64_t,32>deltas{};uint32_t count=0,cursor=0;
@@ -50,7 +61,7 @@ MgcStatus mgm_cadence_add(MgmCadence* p,int64_t pts){
     const int64_t median=p->median();int64_t threshold=0;
     if(p->count&&add(median,median/2,threshold)&&interval>threshold){p->gaps++;return MGC_SUCCESS;}
     if(p->count==p->intervals.size())std::move(p->intervals.begin()+1,p->intervals.end(),p->intervals.begin());else p->count++;
-    p->intervals[p->count-1]=interval;return MGC_SUCCESS;
+    p->intervals[p->count-1]=interval;p->median_dirty=true;return MGC_SUCCESS;
 }
 MgcStatus mgm_cadence_reset(MgmCadence* p){if(!p)return MGC_INVALID_ARGUMENT;std::lock_guard<std::mutex> lock(p->mutex);p->last=INT64_MIN;return MGC_SUCCESS;}
 MgcStatus mgm_cadence_snapshot(MgmCadence* p,MgmCadenceSnapshot* out){
@@ -70,7 +81,8 @@ void mgm_vsync_grid_release(MgmVsyncGrid* p){delete p;}
 MgcStatus mgm_vsync_grid_on_vsync(MgmVsyncGrid* p,int64_t vsync,uint32_t* accepted){
     if(!p||!accepted)return MGC_INVALID_ARGUMENT;*accepted=0;std::lock_guard<std::mutex> lock(p->mutex);if(vsync<=p->last)return MGC_SUCCESS;
     if(p->last){const int64_t delta=vsync-p->last;if(delta>INT64_MAX/32)return MGC_INVALID_ARGUMENT;p->deltas[p->cursor]=delta;p->cursor=(p->cursor+1)%32;
-        if(p->count<32)p->count++;auto sorted=p->deltas;std::sort(sorted.begin(),sorted.begin()+p->count);p->period=sorted[p->count/4];}
+        if(p->count<32)p->count++;std::array<int64_t,32> scratch{};std::copy_n(p->deltas.begin(),p->count,scratch.begin());
+        const size_t q=p->count/4;std::nth_element(scratch.begin(),scratch.begin()+q,scratch.begin()+p->count);p->period=scratch[q];}
     p->last=vsync;*accepted=1;return MGC_SUCCESS;
 }
 MgcStatus mgm_vsync_grid_snapshot(MgmVsyncGrid* p,int64_t due,int64_t now,MgmVsyncSnapshot* out){
@@ -96,7 +108,8 @@ MgcStatus mgm_vsync_meter_add(MgmVsyncMeter* p,int64_t frame,uint32_t* reported,
     if(!p->reported&&p->last!=INT64_MIN&&frame>p->last&&!subtract(frame,p->last,delta))return MGC_INVALID_ARGUMENT;
     const auto previous=p->last;p->last=frame;if(p->reported||previous==INT64_MIN||frame<=previous)return MGC_SUCCESS;
     if(++p->seen<=p->warmup)return MGC_SUCCESS;p->intervals[p->count++]=delta;if(p->count<p->samples)return MGC_SUCCESS;
-    std::array<int64_t,4096> sorted{};std::copy(p->intervals.begin(),p->intervals.end(),sorted.begin());
-    std::sort(sorted.begin(),sorted.begin()+p->samples);p->reported=true;*hz=float(1000000000.0/double(sorted[p->samples/2]));*reported=1;return MGC_SUCCESS;
+    const size_t mid=p->samples/2;
+    std::nth_element(p->intervals.begin(),p->intervals.begin()+mid,p->intervals.begin()+p->samples);
+    p->reported=true;*hz=float(1000000000.0/double(p->intervals[mid]));*reported=1;return MGC_SUCCESS;
 }
 }
